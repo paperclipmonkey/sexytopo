@@ -42,8 +42,21 @@ class WallScanRecord(
         return PenSmoothing.smooth(line.stroke.rawHits, amount)
     }
 
+    /**
+     * For each station marked more than once, how far apart its first and last marks are in the
+     * scan: the walk's own closure, needing nothing from the survey. On a dozen laps of a house the
+     * normal ones closed to under 13 cm and one walked erratically on purpose to 37.
+     */
+    fun closures(): List<Pair<String, Float>> =
+        effectiveTouches().groupBy { it.stationName }.filterValues { it.size >= 2 }.map { (station, marks) ->
+            station to StationAnchoring.distance(marks.first().inScan, marks.last().inScan)
+        }
+
     fun effectiveStamps(): List<SymbolStamp> =
         scan.stamps.filterIndexed { index, _ -> index !in review.removedStamps }
+
+    fun effectiveAreas(): List<ScanArea> =
+        scan.areas.filterIndexed { index, _ -> index !in review.removedAreas }
 }
 
 /**
@@ -72,6 +85,9 @@ class ScanReview(
     var splayFans: Boolean = false,
     /** A cross-section drawn from the scan beside each station it covers that has none. */
     var crossSections: Boolean = false,
+    val removedAreas: MutableSet<Int> = mutableSetOf(),
+    /** Bend the scan so every mark lands on its station; see BentPlacement. */
+    var bendToMarks: Boolean = false,
 ) {
     val isEmpty: Boolean
         get() =
@@ -84,7 +100,9 @@ class ScanReview(
                 generateWalls == null &&
                 addLruds == null &&
                 !splayFans &&
-                !crossSections
+                !crossSections &&
+                removedAreas.isEmpty() &&
+                !bendToMarks
 
     fun copy(): ScanReview =
         ScanReview(
@@ -98,6 +116,8 @@ class ScanReview(
             addLruds,
             splayFans,
             crossSections,
+            removedAreas.toMutableSet(),
+            bendToMarks,
         )
 }
 
@@ -123,6 +143,8 @@ class ScanResult(
     val fromRockByDefault: Boolean = false,
     /** For a fitted scan, the share of centreline through rock, kept to describe a reused fit. */
     val legsThroughRock: Float? = null,
+    /** The station whose mark disagreed with the survey and was left out of anchoring, if any. */
+    val leftOut: String? = null,
 )
 
 /** A splay a scan added: enough to find it again among the station's other splays. */

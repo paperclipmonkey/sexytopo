@@ -12,13 +12,19 @@ import org.hwyl.sexytopo.shared.model.graph.Coord3D
 import org.hwyl.sexytopo.shared.model.graph.Projection2D
 import org.hwyl.sexytopo.shared.model.survey.Leg
 import org.hwyl.sexytopo.shared.scan.PlacementMode
+import org.hwyl.sexytopo.shared.scan.ScanArea
 import org.hwyl.sexytopo.shared.scan.ScanRecovery
 import org.hwyl.sexytopo.shared.scan.ScanSketchWriter
+import org.hwyl.sexytopo.shared.scan.Sediment
 import org.hwyl.sexytopo.shared.scan.SimulatedWallScan
+import org.hwyl.sexytopo.shared.scan.StationTouch
+import org.hwyl.sexytopo.shared.scan.SurveyFrame
+import org.hwyl.sexytopo.shared.scan.upcomingStationNames
 import org.hwyl.sexytopo.shared.scan.WallScan
 import org.hwyl.sexytopo.shared.scan.WallScanApplier
 import org.hwyl.sexytopo.shared.scan.WallScanRecord
 import org.hwyl.sexytopo.shared.survey.SurveyBuilder
+import org.hwyl.sexytopo.shared.survey.SurveyUpdater
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -129,6 +135,81 @@ class WallScanPanelUiTest {
         val record = state.wallScans.single()
         assertEquals(PlacementMode.FITTED, record.result?.mode, record.result?.message)
         assertTrue(record.result!!.message.contains("wall"), record.result!!.message)
+    }
+
+    @Test
+    fun aStationMarkedBeforeItsLegWasShotPlacesTheScanWhenItIs() {
+        val state = withCave(state())
+        val survey = state.liveSurvey
+        val simulated = assertNotNull(SimulatedWallScan.around(survey, survey.getStationByName("1")!!))
+        val last = survey.getAllStationsInChronoOrder().last()
+        val lastAt = assertNotNull(SurveyFrame(survey).stationPositions[last.name])
+        // The next station, five metres due north of the last, marked before its leg is shot.
+        val next = upcomingStationNames(survey, 1).single()
+        val ahead = StationTouch(next, simulated.truth.unplace(Coord3D(lastAt.x, lastAt.y + 5f, lastAt.z)))
+        val base = simulated.scan
+        state.addWallScan(WallScan(base.points, base.path, base.touches + ahead, base.penLines, base.stamps, base.startStation))
+        val record = state.wallScans.single()
+        assertTrue(record.result!!.residuals.none { it.first == next })
+
+        survey.activeStation = last
+        SurveyUpdater.updateWithNewStation(survey, Leg(5f, 0f, 0f))
+        state.noteStationCreated()
+
+        val residual = assertNotNull(record.result!!.residuals.firstOrNull { it.first == next })
+        assertTrue(residual.second < 0.1f, "the mark lands on the station: ${residual.second} m")
+    }
+
+    @Test
+    fun aScanCanBeBentToItsMarksAndStraightenedAgain() = runComposeUiTest {
+        val state = withCave(state())
+        setContent { WallScanPanel(state) }
+        onNodeWithTag("simulate-scan").performClick()
+        val record = state.wallScans.single()
+
+        onNodeWithTag("wall-scan-bend").performScrollTo().performClick()
+
+        assertTrue(record.review.bendToMarks)
+        assertTrue(record.result!!.message.contains("Bent to fit"), record.result!!.message)
+        val reopened = state()
+        assertTrue(reopened.openSurvey("Cave"))
+        assertTrue(reopened.wallScans.single().review.bendToMarks)
+
+        onNodeWithTag("wall-scan-bend").performScrollTo().performClick()
+
+        assertTrue(!record.result!!.message.contains("Bent to fit"))
+    }
+
+    @Test
+    fun aPaintedAreaCanBeTakenOutAndPutBack() = runComposeUiTest {
+        val state = withCave(state())
+        val simulated = assertNotNull(SimulatedWallScan.around(state.liveSurvey, state.liveSurvey.activeStation))
+        val two = assertNotNull(SurveyFrame(state.liveSurvey).stationPositions["2"])
+        // A metre-square patch of sand at station 2, in the scan's own frame.
+        val patch =
+            listOf(0f to 0f, 1f to 0f, 1f to 1f, 0f to 1f, 0.5f to 0.5f).map { (east, north) ->
+                simulated.truth.unplace(Coord3D(two.x + east, two.y + north, two.z))
+            }
+        val base = simulated.scan
+        state.addWallScan(
+            WallScan(
+                base.points, base.path, base.touches, base.penLines, base.stamps, base.startStation,
+                areas = listOf(ScanArea(Sediment.SAND, patch)),
+            ),
+        )
+        val record = state.wallScans.single()
+        fun sand() = state.liveSurvey.getSketch(Projection2D.PLAN).pathDetails.count { it.areaType == "sand" }
+        assertEquals(1, sand())
+        setContent { WallScanPanel(state) }
+
+        onNodeWithTag("wall-scan-area-0").performScrollTo().performClick()
+
+        assertEquals(setOf(0), record.review.removedAreas)
+        assertEquals(0, sand())
+
+        onNodeWithTag("wall-scan-area-0").performScrollTo().performClick()
+
+        assertEquals(1, sand())
     }
 
     @Test

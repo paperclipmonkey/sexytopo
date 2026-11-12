@@ -53,6 +53,27 @@ interface FileStore {
      */
     fun writeBytes(path: List<String>, bytes: ByteArray)
 
+    /**
+     * Adds [bytes] to the end of a file, creating it if need be. For a log written as it happens,
+     * such as a wall scan's raw recording, which grows by tens of kilobytes a second and must not
+     * be rewritten whole each time. The default does rewrite it whole, which is fine for tests; a
+     * store that can append for real overrides it.
+     */
+    fun appendBytes(path: List<String>, bytes: ByteArray) {
+        writeBytes(path, (readBytes(path) ?: ByteArray(0)) + bytes)
+    }
+
+    /**
+     * Moves a file to [to], replacing anything there, as the filesystem's own rename where it has
+     * one. The default copies and deletes, which for a raw scan recording of tens of megabytes
+     * means holding it all in memory twice over; a store that can rename overrides it.
+     */
+    fun move(from: List<String>, to: List<String>): Boolean {
+        val bytes = readBytes(from) ?: return false
+        writeBytes(to, bytes)
+        return delete(from)
+    }
+
     fun createDirectory(path: List<String>)
 
     fun delete(path: List<String>): Boolean

@@ -1,5 +1,10 @@
 package org.hwyl.sexytopo.demo
 
+import org.hwyl.sexytopo.shared.scan.SurveyFrame
+import org.hwyl.sexytopo.shared.scan.ScanSketchWriter
+import org.hwyl.sexytopo.shared.scan.RockDrawingWriter
+import org.hwyl.sexytopo.shared.scan.StationSnapshot
+import org.hwyl.sexytopo.shared.scan.RockDrawer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -16,11 +21,14 @@ import org.hwyl.sexytopo.shared.model.sketch.Sketch
 import org.hwyl.sexytopo.shared.model.sketch.Symbol
 import org.hwyl.sexytopo.shared.model.survey.Station
 import org.hwyl.sexytopo.shared.model.survey.Survey
+import org.hwyl.sexytopo.shared.scan.StickerPairings
+import org.hwyl.sexytopo.shared.scan.StickerSheet
 import org.hwyl.sexytopo.shared.scan.WallScan
 import org.hwyl.sexytopo.shared.scan.WallScanApplier
 import org.hwyl.sexytopo.shared.scan.WallScanRecord
 import org.hwyl.sexytopo.shared.scan.WallScanReport
 import org.hwyl.sexytopo.shared.scan.WallScanStore
+import org.hwyl.sexytopo.shared.scan.upcomingStationNames
 import org.hwyl.sexytopo.shared.sketch.BrushColour
 import org.hwyl.sexytopo.shared.sketch.SketchEditor
 import org.hwyl.sexytopo.shared.sketch.SketchTool
@@ -119,6 +127,7 @@ class DemoState(
         surveySettings = library.loadSettings()
         preferences = library.loadPreferences()
         session.onStationCreated = ::noteStationCreated
+        session.onReading = ::noteReading
         session.autoReconnect = preferences.reconnection
         session.settings = surveySettings
         restoreSelections()
@@ -138,9 +147,79 @@ class DemoState(
 
     /** A station has been made: buzzes if the preference is on, and bumps the counter. */
     fun noteStationCreated() {
+        keepScansWithStations()
         if (preferences.buzzOnNewStation) buzz()
         stationsCreated++
+        val names = liveSurvey.getAllStationsInChronoOrder().map { it.name }
+        for (listener in stationListeners.toList()) listener(names, liveSurvey.activeStation.name)
+        placeScansThatMarked(liveSurvey.activeStation.name)
     }
+
+    /**
+     * Which station each of the survey's stickers is on; see StickerPairings. Read when the
+     * survey is opened, written whenever the scanner pairs one.
+     */
+    var stickers: StickerPairings = StickerPairings()
+        private set
+    var stickerRevision by mutableIntStateOf(0)
+        private set
+
+    private fun loadStickers() {
+        stickers = library.loadStickers(liveSurvey.name)
+        stickerRevision++
+    }
+
+    /** The scanner has paired or unpaired a sticker: kept with the survey straight away. */
+    fun stickersChanged() {
+        library.saveStickers(liveSurvey.name, stickers)
+        stickerRevision++
+    }
+
+    /** The end of a trip: every sticker free to go on a new station next time. */
+    fun clearStickers() {
+        stickers.clear()
+        stickersChanged()
+        note(Strings.stickersCleared)
+    }
+
+    /**
+     * A sheet of stickers to print and laminate: numbered from one, used again trip after trip.
+     * The numbers are the stickers' own; which station each goes on is found as they are seen.
+     */
+    fun saveStickerSheet(count: Int = STICKERS_PER_SHEET) {
+        val numbers = (1..count).toList()
+        val where = saveBinaryFile("SexyTopo stickers 1-$count.pdf", StickerSheet.pdf(numbers))
+        note(if (where != null) Strings.stickersSaved(1, count, where) else Strings.stickersNotSaved)
+    }
+
+    /**
+     * A station has just been made that a wall scan marked before it existed: the person scanning
+     * was ahead of the instrument, marking stations by their stickers. The mark placed nothing
+     * then; now the station has a position it can, so the scan is placed again.
+     */
+    private fun placeScansThatMarked(station: String) {
+        for (record in wallScans) {
+            if (record.effectiveTouches().any { it.stationName == station }) rebuildWallScan(record)
+        }
+    }
+
+    /**
+     * A reading that made no station, a splay most often, which the wall scanner wants for its
+     * map: splays are where the walls are, a moment after a partner shoots them.
+     */
+    fun noteReading() {
+        val names = liveSurvey.getAllStationsInChronoOrder().map { it.name }
+        for (listener in stationListeners.toList()) listener(names, null)
+    }
+
+    /**
+     * Told of every new station as it is made, with the full list and the newest. For the wall
+     * scanner, which covers the whole screen while a partner shoots legs on the instrument: it
+     * is a UIKit screen over the Compose one, which may not be recomposing underneath, so it is
+     * told directly rather than through state Compose would have to notice. Told of splays too,
+     * with no newest station.
+     */
+    val stationListeners = mutableListOf<(List<String>, String?) -> Unit>()
 
     /**
      * How many stations have been made this session — a counter rather than a callback, since
@@ -359,6 +438,41 @@ class DemoState(
     /** Whether the review panel is open under the drawing. Not persisted. */
     var reviewingScans by mutableStateOf(false)
 
+    /** The scanner tour showing now, and what to do when it is closed; see ScannerTour. */
+    class TourShowing(val pages: List<ScannerTour.Page>, val whatsNew: Boolean, val then: (() -> Unit)?)
+
+    var tour by mutableStateOf<TourShowing?>(null)
+        private set
+
+    /**
+     * Opens the scanner with [open], after the tour's pages the surveyor hasn't seen, if there
+     * are any: all of them the first time, and after that only what has changed.
+     */
+    fun beforeScanning(open: () -> Unit) {
+        val seen = preferences.scannerTourSeen
+        val pages = ScannerTour.newSince(seen)
+        if (pages.isEmpty()) {
+            open()
+        } else {
+            tour = TourShowing(pages, whatsNew = seen > 0, then = open)
+        }
+    }
+
+    /** The whole tour, from Tools, Wall scans. */
+    fun showScannerTour() {
+        tour = TourShowing(ScannerTour.PAGES, whatsNew = false, then = null)
+    }
+
+    /** The tour closed, whether finished or skipped: its pages count as seen. */
+    fun scannerTourDone() {
+        val closed = tour
+        tour = null
+        if (preferences.scannerTourSeen < ScannerTour.CURRENT) {
+            updatePreferences(preferences.copy(scannerTourSeen = ScannerTour.CURRENT))
+        }
+        closed?.then?.invoke()
+    }
+
     /**
      * A scan just captured: placed, drawn, and saved beside the survey, points and all. Kept even
      * when it cannot be placed yet, since the rock is the one part that cannot be gathered again
@@ -390,6 +504,7 @@ class DemoState(
         saveLiveSurvey()
         val saved = library.saveScan(liveSurvey.name, record)
         if (!saved) storageProblem = library.lastError ?: "could not save the scan"
+        if (saved) library.keepRawRecording(liveSurvey.name, record.id)
         noteSketchEdited()
         scanRevision++
         note(report.message)
@@ -442,6 +557,39 @@ class DemoState(
         noteSketchEdited()
         scanRevision++
     }
+
+    /**
+     * Draws the passage from the rock of every placed scan at once: walls, gaps in the walls, the
+     * floor and roof on the elevation and a cross-section at each station, with the floor's
+     * contours and the steps it suggests as a reference behind; see RockDrawingWriter. Replaces
+     * whatever the last time drew, and nothing else.
+     */
+    fun drawFromRock() {
+        val frame = SurveyFrame(liveSurvey)
+        val scans = RockDrawingWriter.scansOf(wallScans)
+        if (scans.isEmpty()) {
+            note(Strings.nothingToDrawFromRock)
+            return
+        }
+        val drawing = RockDrawer.draw(scans, RockDrawingWriter.legsOf(liveSurvey, frame))
+        val drawn = RockDrawingWriter.write(liveSurvey, frame, drawing, scans)
+        saveLiveSurvey()
+        noteSketchEdited()
+        scanRevision++
+        note(Strings.drewFromRock(drawn.walls, drawn.leads, drawn.sections))
+    }
+
+    /** Takes the drawing from the rock off the survey, leaving hand drawing and scans' own lines. */
+    fun removeRockDrawing() {
+        RockDrawingWriter.remove(liveSurvey)
+        saveLiveSurvey()
+        noteSketchEdited()
+        scanRevision++
+        note(Strings.removedRockDrawing)
+    }
+
+    /** Whether there is a drawing from the rock on the survey to take off. */
+    fun hasRockDrawing(): Boolean = ScanSketchWriter.countDrawnBy(liveSurvey, RockDrawingWriter.ID) > 0
 
     /** Takes out everything [record] drew and the scan itself, files and all. */
     fun deleteWallScan(record: WallScanRecord) {
@@ -505,7 +653,9 @@ class DemoState(
         session.disconnect()
 
         liveSurvey = survey
+        stationSnapshot = StationSnapshot.of(survey)
         wallScans = if (library.exists(survey.name)) library.loadScans(survey.name) else emptyList()
+        loadStickers()
         reviewingScans = false
         session = SurveySession(survey, surveySettings)
         // A new session starts on the class defaults rather than on what is saved, so without
@@ -514,6 +664,7 @@ class DemoState(
         session.traceFrames = preferences.developerMode
         session.inputMode = inputMode
         session.onStationCreated = ::noteStationCreated
+        session.onReading = ::noteReading
         instrumentInUse?.let { session.useInstrument(it) }
         mode = SurveyMode.LIVE
         storageProblem = null
@@ -530,7 +681,30 @@ class DemoState(
         private set
 
     fun noteSketchEdited() {
+        keepScansWithStations()
         sketchRevision++
+    }
+
+    /** The live survey's stations as last seen, to tell a deleted or renamed one by; see StationChanges. */
+    private var stationSnapshot: StationSnapshot? = StationSnapshot.of(liveSurvey)
+
+    /**
+     * Keeps the scans' marks and the stickers with the stations they were made on: a deleted
+     * station's marks are set aside, so a station shot again under its name doesn't take them,
+     * and a renamed one's follow it. Run after every edit and every new station.
+     */
+    fun keepScansWithStations() {
+        val before = stationSnapshot
+        stationSnapshot = StationSnapshot.of(liveSurvey)
+        val changes = before?.changesIn(liveSurvey) ?: return
+        if (changes.isEmpty) return
+        val changed = changes.applyTo(wallScans)
+        for (record in changed) rebuildWallScan(record)
+        val stickersFreed = changes.applyTo(stickers)
+        if (stickersFreed) stickersChanged()
+        if (changes.deleted.isNotEmpty() && (changed.isNotEmpty() || stickersFreed)) {
+            note(Strings.marksSetAside(changes.deleted.sortedWith(compareBy({ it.length }, { it })), changed.size))
+        }
     }
 
     /**
@@ -887,3 +1061,6 @@ internal fun plural(count: Int, noun: String): String =
 
 /** What a survey is called before the surveyor names it. */
 const val DEFAULT_NEW_SURVEY_NAME = "Live Survey"
+
+/** Seven pages of six: a bag of stickers for a trip, used again on the next. */
+private const val STICKERS_PER_SHEET = 42

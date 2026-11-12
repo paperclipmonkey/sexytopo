@@ -61,6 +61,13 @@ data class TherionExport(
         return if (folder.isEmpty()) name else "$folder/$name"
     }
 
+    /** The path the `.th2` names for the floor contours from wall scans, beside its own image. */
+    fun floorXviReference(base: String, projection: Projection2D): String {
+        val name = fileNameFor("$base-floor", projection, "xvi")
+        val folder = xviFolder.trim().trim('/')
+        return if (folder.isEmpty()) name else "$folder/$name"
+    }
+
     /** How many scraps [projection] is written as. */
     fun scrapCountFor(projection: Projection2D): Int =
         if (projection == Projection2D.PLAN) planScrapCount else elevationScrapCount
@@ -80,6 +87,7 @@ data class TherionExport(
     fun th2Options(
         xviFileName: String?,
         projection: Projection2D = Projection2D.PLAN,
+        floorXviFileName: String? = null,
     ): Th2Exporter.Options =
         Th2Exporter.Options(
             planScrapSuffix = planScrapSuffix,
@@ -92,6 +100,7 @@ data class TherionExport(
             scrapCount = scrapCountFor(projection),
             stationsInFirstScrap = stationsInFirstScrapFor(projection),
             xviFileName = xviFileName,
+            floorXviFileName = floorXviFileName,
         )
 
     companion object {

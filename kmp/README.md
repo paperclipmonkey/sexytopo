@@ -8,10 +8,11 @@ yet. It exists to answer one question with running code rather than argument:
 
 So far the answer is **yes for everything except the parts that need a Mac to check**. The survey
 engine, the instrument protocols, the projection maths, the sketch model, the sketch *editor*, the
-Survex and Therion exporters and the native file format are ported and covered by 1171 shared tests,
-each run on the JVM, on Kotlin/Wasm and on Kotlin/Native, and sixteen more that are JVM-only on
-purpose: they check the hand-written ZIP writer against `java.util.zip`, which is an oracle that
-exists on exactly one of the three targets. The UI
+Survex and Therion exporters and the native file format are ported and covered by 1300 shared tests,
+each run on the JVM, on Kotlin/Wasm and on Kotlin/Native, and twenty-two more that are JVM-only on
+purpose: sixteen check the hand-written ZIP writer against `java.util.zip`, which is an oracle that
+exists on exactly one of the three targets, and six replay laps of a house walked with the wall scanner on
+a phone, recorded raw, which are files. The UI
 is written once in Compose Multiplatform and renders through Skia, which is what Compose uses on
 iOS — and it drives the ported logic rather than reimplementing it, which is the part that actually
 tests the claim.
@@ -330,10 +331,10 @@ compiles the Kotlin/Native framework and embeds it. `kmp/iosApp/project.yml` and
 below it describe a fully manual alternative if you would rather install nothing.
 
 The iOS-specific surface is small and every file in it is one screen long:
-`demo/src/iosMain/` holds nineteen — `MainViewController.kt` is one function, and the rest are the
+`demo/src/iosMain/` holds twenty — `MainViewController.kt` is one function, and the rest are the
 `actual` halves of things a phone has and a browser does not: the Documents file store, the
 clipboard, the file picker, keeping the screen awake, the date and the timestamp, the haptic, the
-compass, the camera, the passage scanner, the wall scanner, the satellite receiver, the keyboard nudge the browser
+compass, the camera, the passage scanner, the wall scanner and its beeps, the satellite receiver, the keyboard nudge the browser
 needs and iOS does not,
 the two exports (a text file and a zip), the storage-durability answer and the instrument
 transports. `iosApp/` holds two Swift
@@ -4459,7 +4460,22 @@ These are the things that would actually shape a real port.
    them; every review tap fitted an unmarked scan again; and a deleted scan's id could be reused
    while its strokes or splays survived.
 
-   Not done: chaining a long scan into separately fitted pieces, new segments on tracking loss,
+   **First run on a phone**, an iPhone 17 Pro in a house: it scanned, marked, drew and stamped
+   without a crash, and ARKit's north agreed with the survey's compass to a degree between two
+   marks. A third mark landed a metre and 25° out, which the "worst … out" figure caught as
+   designed. The surveyor's notes changed the screen: symbols are one tap on a scrolling row
+   rather than choose-then-Stamp, there is Undo, the track is dashed so it cannot be taken for a
+   wall line, a first-run card explains the screen, and stamped symbols are half a metre across
+   rather than the demo cave's 2.5 m, which on a house drew each one bigger than its room.
+
+   A second lap of the house found the next fault: ARKit moved the phone 4.4 m in one second with
+   tracking reported normal, and the traced line's ends came out 5.3 m apart. `JumpGuard` now
+   treats any move faster than 1.5 m/s as a jump and cancels it as it happens, for the track, the
+   rock, the pen, the marks and the stamps alike; replayed on that lap's track it takes out exactly
+   the two readings of the jump and closes the line to 2.1 m. The rest is drift, which wants loop
+   closure along the track.
+
+   Not done: loop closure along the track, chaining a long scan into separately fitted pieces, new segments on tracking loss,
    trimming a scan or erasing stray points in review, and the per-device touch offset.
    `docs/wall-scanning.md` says how to test it and what to look for underground.
 
@@ -4612,8 +4628,8 @@ JVM — just a static file host.
 Written down here rather than left in a commit log, because the useful thing to know on picking
 this up again is which of the remaining items are *blocked* and which are merely *not done*.
 
-**The state of it.** Everything in the evidence table above is on this branch and green in CI: 1171
-shared tests on three targets, 16 more against `java.util.zip` on the JVM, 602 over the UI's own
+**The state of it.** Everything in the evidence table above is on this branch and green in CI: 1300
+shared tests on three targets, 34 more on the JVM alone, 615 over the UI's own
 logic, 20 running the iOS half in a simulator,
 135 browser checks driving the real page on a 420-pixel screen and finishing at 375x667, then
 667x375, then 375x375, and 12 more at a desk, on a wheel, a trackpad and a keyboard. The

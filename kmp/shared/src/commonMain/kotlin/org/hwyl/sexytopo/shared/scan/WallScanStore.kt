@@ -46,6 +46,7 @@ object WallScanStore {
     private const val SCAN_PREFIX = "scan-"
     private const val JSON_EXTENSION = "json"
     private const val POINTS_EXTENSION = "points"
+    private const val RAW_EXTENSION = "raw"
 
     /** The version of the JSON layout. Read leniently; written so a later reader can tell. */
     const val FORMAT_VERSION = 1
@@ -55,6 +56,10 @@ object WallScanStore {
 
     fun pointsFileNameFor(surveyName: String, scanId: String): String =
         SurveyFileType.withExtension(surveyName, "$SCAN_PREFIX$scanId.$POINTS_EXTENSION")
+
+    /** Where a scan's raw recording is kept, if it has one; see [RawScanLog]. */
+    fun rawFileNameFor(surveyName: String, scanId: String): String =
+        SurveyFileType.withExtension(surveyName, "$SCAN_PREFIX$scanId.$RAW_EXTENSION")
 
     /**
      * One past the highest id in use: among [records], and among the ids [survey]'s drawing and
@@ -127,6 +132,7 @@ object WallScanStore {
     fun delete(store: FileStore, directory: List<String>, surveyName: String, scanId: String) {
         store.delete(directory + jsonFileNameFor(surveyName, scanId))
         store.delete(directory + pointsFileNameFor(surveyName, scanId))
+        store.delete(directory + rawFileNameFor(surveyName, scanId))
     }
 
     /**
@@ -142,6 +148,9 @@ object WallScanStore {
         toDirectory: List<String>,
         toName: String,
     ) {
+        store.readText(fromDirectory + stickersFileNameFor(fromName))?.let {
+            store.writeText(toDirectory + stickersFileNameFor(toName), it)
+        }
         for (id in scanIdsIn(store, fromDirectory, fromName)) {
             store.readText(fromDirectory + jsonFileNameFor(fromName, id))?.let {
                 store.writeText(toDirectory + jsonFileNameFor(toName, id), it)
@@ -149,7 +158,20 @@ object WallScanStore {
             store.readBytes(fromDirectory + pointsFileNameFor(fromName, id))?.let {
                 store.writeBytes(toDirectory + pointsFileNameFor(toName, id), it)
             }
+            store.readBytes(fromDirectory + rawFileNameFor(fromName, id))?.let {
+                store.writeBytes(toDirectory + rawFileNameFor(toName, id), it)
+            }
         }
+    }
+
+    /** Which station each sticker is on, kept beside the survey; see StickerPairings. */
+    fun stickersFileNameFor(surveyName: String): String = "$surveyName.stickers.json"
+
+    fun loadStickers(store: FileStore, directory: List<String>, surveyName: String): StickerPairings =
+        store.readText(directory + stickersFileNameFor(surveyName))?.let { StickerPairings.fromJson(it) } ?: StickerPairings()
+
+    fun saveStickers(store: FileStore, directory: List<String>, surveyName: String, pairings: StickerPairings) {
+        store.writeText(directory + stickersFileNameFor(surveyName), pairings.toJson())
     }
 
     /** The scans' files as zip entries, under the names they have in the survey directory. */
@@ -177,6 +199,9 @@ object WallScanStore {
             put("point-count", scan.points.size)
             put("path", points(scan.path))
             if (scan.poorTracking.isNotEmpty()) put("poor-tracking", ints(scan.poorTracking))
+            if (scan.trackingJumps.isNotEmpty()) {
+                put("tracking-jumps", buildJsonArray { for (jump in scan.trackingJumps) add(JsonPrimitive(jump)) })
+            }
             putJsonArray("touches") {
                 for (touch in scan.touches) {
                     add(buildJsonObject {
@@ -189,6 +214,8 @@ object WallScanStore {
                 for (line in scan.penLines) {
                     add(buildJsonObject {
                         put("colour", line.colour.name)
+                        put("kind", line.kind.name)
+                        line.view?.let { put("view", it.name) }
                         put("smoothing", line.stroke.smoothing)
                         put("live-length", line.stroke.liveLengthMetres)
                         put("raw", points(line.stroke.rawHits))
@@ -202,6 +229,14 @@ object WallScanStore {
                         put("symbol", stamp.symbol.name)
                         put("at", point(stamp.inScan))
                         put("bearing", stamp.bearingInScan)
+                    })
+                }
+            }
+            putJsonArray("areas") {
+                for (area in scan.areas) {
+                    add(buildJsonObject {
+                        put("sediment", area.sediment.name)
+                        put("hits", points(area.hits))
                     })
                 }
             }
@@ -219,7 +254,9 @@ object WallScanStore {
                 review.generateWalls?.let { put("walls", it) }
                 review.addLruds?.let { put("lruds", it) }
                 put("splay-fans", review.splayFans)
+                if (review.bendToMarks) put("bend-to-marks", true)
                 put("cross-sections", review.crossSections)
+                put("removed-areas", ints(review.removedAreas))
             }
             record.result?.let { result ->
                 putJsonObject("result") {
@@ -229,6 +266,7 @@ object WallScanStore {
                     result.slideMetres?.let { put("slide", it) }
                     put("from-rock-by-default", result.fromRockByDefault)
                     result.legsThroughRock?.let { put("legs-through-rock", it) }
+                    result.leftOut?.let { put("left-out", it) }
                     putJsonArray("residuals") {
                         for ((station, metres) in result.residuals) {
                             add(buildJsonObject {
@@ -277,7 +315,11 @@ object WallScanStore {
                         smoothing = item.float("smoothing") ?: PenStroke.DEFAULT_SMOOTHING,
                         liveLengthMetres = item.float("live-length") ?: PenStroke.DEFAULT_LIVE_LENGTH_METRES,
                     )
-                PenLine(stroke, item.string("colour")?.let { Colour.fromNameOrNull(it) } ?: Colour.BLACK)
+                val kind =
+                    item.string("kind")?.let { name -> LineKind.entries.firstOrNull { it.name == name } }
+                        ?: LineKind.ofOld(item.string("colour")?.let { Colour.fromNameOrNull(it) } ?: Colour.BLACK)
+                val view = item.string("view")?.let { name -> DrawnOn.entries.firstOrNull { it.name == name } }
+                PenLine(stroke, kind, view)
             }
         val stamps =
             root.array("stamps").mapNotNull { entry ->
@@ -295,6 +337,13 @@ object WallScanStore {
                 stamps,
                 root.string("start-station"),
                 toInts(root["poor-tracking"]).filter { it in path.indices }.toSet(),
+                root.array("tracking-jumps").mapNotNull { it.jsonPrimitive.floatOrNull },
+                root.array("areas").mapNotNull { entry ->
+                    val item = entry.jsonObject
+                    val sediment = item.string("sediment")?.let { name -> Sediment.entries.firstOrNull { it.name == name } }
+                        ?: return@mapNotNull null
+                    ScanArea(sediment, toPoints(item["hits"]))
+                },
             )
 
         val review = ScanReview()
@@ -308,7 +357,9 @@ object WallScanStore {
             review.generateWalls = item.boolean("walls")
             review.addLruds = item.boolean("lruds")
             review.splayFans = item.boolean("splay-fans") ?: false
+            review.bendToMarks = item.boolean("bend-to-marks") ?: false
             review.crossSections = item.boolean("cross-sections") ?: false
+            review.removedAreas += toInts(item["removed-areas"])
         }
 
         val result =
@@ -339,6 +390,7 @@ object WallScanStore {
                     slideMetres = item.float("slide"),
                     fromRockByDefault = item.boolean("from-rock-by-default") ?: false,
                     legsThroughRock = item.float("legs-through-rock"),
+                    leftOut = item.string("left-out"),
                 )
             }
         return WallScanRecord(id, scan, review, result)

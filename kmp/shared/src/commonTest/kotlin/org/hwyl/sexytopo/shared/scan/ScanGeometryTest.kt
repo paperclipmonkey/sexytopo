@@ -165,12 +165,15 @@ class ScanGeometryTest {
 
         val stroke = PenStroke()
         for (i in 0..300) stroke.add(Coord3D(1.5f, i * 0.02f, 0f))
+        // A wall goes on the plan and the floor on the elevation: each where it says something.
+        val floor = PenStroke()
+        for (i in 0..300) floor.add(Coord3D(0f, i * 0.02f, -1f))
         val content =
             ScanSketchWriter.write(
                 survey,
                 frame,
                 ScanPlacement.IDENTITY,
-                listOf(PenLine(stroke, Colour.BLACK)),
+                listOf(PenLine(stroke, LineKind.WALL), PenLine(floor, LineKind.FLOOR)),
                 listOf(SymbolStamp(Symbol.STALAGMITE, Coord3D(1f, 3f, -1f))),
             )
 

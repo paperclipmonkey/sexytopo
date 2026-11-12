@@ -229,6 +229,50 @@ object Strings {
     val wallScanLines = local("Pen lines")
 
     val wallScanSymbols = local("Symbols")
+    val wallScanAreas = local("Painted areas")
+    val stationStickers = local("Stickers")
+
+    fun stickersSaved(first: Int, last: Int, where: String): String =
+        local("Stickers $first to $last: $where. Print at 100%, so each code is 46 mm across.")
+    val stickersNotSaved = local("Could not save the sticker sheet")
+    val stickersCleared = local("Sticker pairings cleared: every sticker is free for new stations")
+    val clearStickers = local("Free all stickers")
+
+    fun marksSetAside(stations: List<String>, scans: Int): String =
+        local(
+            (if (stations.size == 1) "Station ${stations.single()} deleted" else "Stations ${stations.joinToString(", ")} deleted") +
+                ": its marks in $scans ${if (scans == 1) "scan are" else "scans are"} set aside, and stickers on it freed, " +
+                "so a station shot again under the name doesn't take them. Name them again in Tools, Wall scans if they were right.",
+        )
+
+    val markSetAside = local("its station was deleted: choose the station it was on, or leave it unused")
+
+    val tourTitle = local("How to scan")
+    val tourWhatsNew = local("New in the scanner")
+    val tourSkip = local("Skip")
+    val tourBack = local("Back")
+    val tourNext = local("Next")
+    val tourDone = local("Done")
+    val showScannerTour = local("How to scan")
+
+    fun tourPageOf(page: Int, of: Int): String = local("$page of $of")
+
+    val drawFromRock = local("Draw passage from rock")
+    val removeRockDrawing = local("Remove it")
+    val rockDrawingExplained =
+        local(
+            "Draws the walls, dashed where unseen with ? where the passage goes on, the floor and roof on the " +
+                "elevation, and a cross-section at each station, from every placed scan. The floor's contours and " +
+                "the steps the rock suggests go behind, in colour, to trace ledges from. Drawing again replaces it.",
+        )
+    val nothingToDrawFromRock = local("No placed scans to draw from yet.")
+    val removedRockDrawing = local("Took the drawing from the rock off the survey.")
+
+    fun drewFromRock(walls: Int, leads: Int, sections: Int): String =
+        local("Drew the passage from the rock: $walls walls, $leads places it goes on unseen, $sections cross-sections.")
+
+    fun stickersPaired(count: Int): String =
+        local(if (count == 1) "1 sticker paired with a station" else "$count stickers paired with stations")
 
     val wallScanOutputs = local("Drawn from the rock")
 
@@ -239,6 +283,7 @@ object Strings {
     val wallScanFans = local("Splay fans")
 
     val wallScanSections = local("Cross-sections at stations")
+    val wallScanBend = local("Bend to fit the marks (check them first)")
 
     val wallScanRemove = local("Remove")
 

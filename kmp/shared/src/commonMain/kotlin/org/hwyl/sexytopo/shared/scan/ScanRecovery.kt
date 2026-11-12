@@ -53,6 +53,9 @@ object ScanRecovery {
     private val TILES = DIRECTORY + "tiles"
     private val CAPTURE = DIRECTORY + "scan.json"
     private val SURVEY = DIRECTORY + "survey.txt"
+
+    /** Where the scanner writes its [RawScanLog] as it goes; kept beside the scan when it is saved. */
+    val RAW = DIRECTORY + "raw.bin"
     private const val RECOVERY_ID = "in-progress"
 
     /** The sink a scanner should keep its tiles in, so a checkpoint has the rock as well. */
@@ -82,8 +85,10 @@ object ScanRecovery {
         stamps: List<SymbolStamp>,
         startStation: String?,
         poorTracking: Set<Int> = emptySet(),
+        trackingJumps: List<Float> = emptyList(),
+        areas: List<ScanArea> = emptyList(),
     ) {
-        val capture = WallScan(emptyList(), path, touches, penLines, stamps, startStation, poorTracking)
+        val capture = WallScan(emptyList(), path, touches, penLines, stamps, startStation, poorTracking, trackingJumps, areas)
         store.writeText(CAPTURE, WallScanStore.write(WallScanRecord(RECOVERY_ID, capture)))
     }
 
@@ -101,7 +106,9 @@ object ScanRecovery {
         val capture = runCatching { WallScanStore.read(text, emptyList()).scan }.getOrNull() ?: return null
         // A checkpoint taken before any rock was flushed still has its marks and pen lines, which
         // are worth having; a checkpoint with nothing at all in it is not a scan.
-        if (points.isEmpty() && capture.penLines.isEmpty() && capture.touches.isEmpty() && capture.stamps.isEmpty()) {
+        if (points.isEmpty() && capture.penLines.isEmpty() && capture.touches.isEmpty() &&
+            capture.stamps.isEmpty() && capture.areas.isEmpty()
+        ) {
             return null
         }
         return WallScan(
@@ -112,6 +119,8 @@ object ScanRecovery {
             capture.stamps,
             capture.startStation,
             capture.poorTracking,
+            capture.trackingJumps,
+            capture.areas,
         )
     }
 

@@ -25,7 +25,7 @@ class StationTouch(val stationName: String, val inScan: Coord3D)
  * clockwise, as a compass reads, so a bearing measured in the scan plus [headingDegrees] is the
  * same bearing in the survey.
  */
-class ScanPlacement(val headingDegrees: Float, val translation: Coord3D) {
+open class ScanPlacement(val headingDegrees: Float, val translation: Coord3D) {
 
     private val radians = headingDegrees.toDouble() * PI / 180
     private val cosine = cos(radians).toFloat()
@@ -36,7 +36,7 @@ class ScanPlacement(val headingDegrees: Float, val translation: Coord3D) {
     /**
      * Takes three floats so a caller walking a raw buffer need not allocate a point to ask.
      */
-    fun place(east: Float, north: Float, up: Float): Coord3D =
+    open fun place(east: Float, north: Float, up: Float): Coord3D =
         Coord3D(
             east * cosine + north * sine + translation.x,
             -east * sine + north * cosine + translation.y,
@@ -74,6 +74,26 @@ class ScanPlacement(val headingDegrees: Float, val translation: Coord3D) {
     }
 }
 
+/**
+ * A station whose mark disagreed with the survey and was left out of anchoring: which one, and how
+ * far its mark is from where the survey puts it once the scan is placed by the others.
+ */
+class LeftOutMark(
+    val stationName: String,
+    val metres: Float,
+    /**
+     * Left out because its distances to the other marks don't match the legs, rather than
+     * because the survey puts its station elsewhere: most likely a mark named for the wrong
+     * station, such as a sticker paired to the station the chooser happened to show, or a leg
+     * with a bad reading. [against] is the mark it was measured against.
+     */
+    val outOfShape: Boolean = false,
+    val against: String? = null,
+    /** For one out of shape: how far it was from the mark of [against], and how far the legs say. */
+    val apartMetres: Float = 0f,
+    val legsMetres: Float = 0f,
+)
+
 /** How far one touch ended up from its station once the scan was placed. */
 class TouchResidual(val touch: StationTouch, val metres: Float)
 
@@ -108,6 +128,141 @@ class AnchorResult(
  * in and on the way out, is a free loop closure, and needs nothing special.
  */
 object StationAnchoring {
+
+    /** A placement with a mark further out than this has a mark that disagrees with the survey. */
+    const val DISAGREEING_METRES = 0.3f
+
+    /** The others must fit this well without it before a mark is blamed. */
+    const val AGREEING_METRES = 0.15f
+
+    /**
+     * [solve], and when that fits badly with three or more stations marked, the same with each
+     * station left out in turn: if leaving one out lets all the others fit well, and that one is
+     * then well away from its station, it is the mark that disagrees, and the scan is placed
+     * without it.
+     *
+     * Found on the first real scans, laps of a house. All three laps put the three marks within
+     * four centimetres of the same shape, and the survey disagreed with all of them about one
+     * station by a metre. That leg's compass reading had been pulled 28 degrees, as happens near
+     * a steel door. A plain fit split the difference, put every mark tens of centimetres out and
+     * turned the whole scan ten degrees; leaving the odd one out puts the rest within centimetres
+     * and names the leg to check.
+     */
+    fun solveLeavingOutDisagreement(
+        touches: List<StationTouch>,
+        stationPositions: Map<String, Coord3D>,
+        priorHeadingDegrees: Float? = null,
+    ): Pair<AnchorResult, LeftOutMark?>? {
+        // First, marks that can't be where they say whatever the placement: a scan doesn't stretch.
+        val (kept, outOfShape) = keepingShape(touches, stationPositions)
+        if (outOfShape != null) {
+            val placed = solveLeavingOutDisagreement(kept, stationPositions, priorHeadingDegrees) ?: return null
+            // How far out it lands placed by the others, as for a mark left out for its station.
+            val at = stationPositions.getValue(outOfShape.stationName)
+            val off = (touches - kept.toSet()).filter { it.stationName == outOfShape.stationName }
+                .minOfOrNull { distance(placed.first.placement.place(it.inScan), at) } ?: outOfShape.metres
+            return placed.first to LeftOutMark(
+                outOfShape.stationName,
+                off,
+                outOfShape = true,
+                against = outOfShape.against,
+                apartMetres = outOfShape.apartMetres,
+                legsMetres = outOfShape.legsMetres,
+            )
+        }
+        val all = solve(touches, stationPositions, priorHeadingDegrees) ?: return null
+        val stations = touches.map { it.stationName }.filter { it in stationPositions }.distinct()
+        if (stations.size < 3 || all.worstResidual <= DISAGREEING_METRES) return all to null
+
+        var best: Pair<AnchorResult, LeftOutMark>? = null
+        for (station in stations) {
+            val others = solve(touches.filter { it.stationName != station }, stationPositions, priorHeadingDegrees)
+                ?: continue
+            if (!others.isHeadingFromStations || others.worstResidual > AGREEING_METRES) continue
+            val at = stationPositions.getValue(station)
+            val off = touches.filter { it.stationName == station }.minOf { distance(others.placement.place(it.inScan), at) }
+            if (off <= DISAGREEING_METRES) continue
+            if (best == null || others.worstResidual < best.first.worstResidual) {
+                best = others to LeftOutMark(station, off)
+            }
+        }
+        return best ?: (all to null)
+    }
+
+    /**
+     * The least two marks' distance apart may differ from the legs' before one of them is
+     * doubted: a metre, or a tenth of the distance, whichever is more. Well clear of tracking
+     * drift between nearby stations, which the house walks put at centimetres and Goat Church at
+     * a few tens, and well short of a station's neighbour, which is rarely nearer than three.
+     */
+    const val SHAPE_METRES = 1f
+    const val SHAPE_SHARE = 0.1f
+
+    /**
+     * When leaving a mark out would leave only one, and so the compass to turn the scan by, it is
+     * left out only if it is far wrong: three metres, or half the distance. Two marks a little
+     * out are likelier a leg a little out, and placing by both splits the difference, where the
+     * compass can be tens of degrees out. In Goat Church the marks of 9 were 1.6 to 1.8 m out
+     * against every other, in three scans, a leg to 9 rather than a wrong mark; the sticker taken
+     * for 12 was 7.5 m out.
+     */
+    const val GROSS_METRES = 3f
+    const val GROSS_SHARE = 0.5f
+
+    /**
+     * [touches] without the ones whose distances to the others don't match the legs, and the
+     * worst of those left out, if any.
+     *
+     * A scan is rigid: whatever placement is chosen, the distance between two marks in it is the
+     * distance between them in the survey. So two marks whose distance apart is far from the
+     * legs' can't both be right, and the mark in the most such pairs is the one to doubt; on a
+     * tie, the later, since the earlier ones placed the scan before it came. This needs only two
+     * marks to see, where leaving each station out in turn needs three.
+     *
+     * Found in Goat Church Cavern: a sticker never seen before came into view with the chooser on
+     * 12 and was paired to it, but it was on 10. Its mark was 14 m from the first mark of 12 and
+     * 3 m from 11, where the legs say 0 and 10.7, and placing the scan by it turned the scan round.
+     */
+    fun keepingShape(touches: List<StationTouch>, stationPositions: Map<String, Coord3D>): Pair<List<StationTouch>, LeftOutMark?> {
+        val kept = touches.toMutableList()
+        var worst: LeftOutMark? = null
+        while (true) {
+            val known = kept.filter { it.stationName in stationPositions }
+            if (known.size < 2) break
+            class Miss(val against: StationTouch, val metres: Float, val apart: Float, val legs: Float)
+            val misses = known.associateWith { mutableListOf<Miss>() }
+            for (i in known.indices) for (j in i + 1 until known.size) {
+                val a = known[i]
+                val b = known[j]
+                val inScan = distance(a.inScan, b.inScan)
+                val inSurvey = distance(stationPositions.getValue(a.stationName), stationPositions.getValue(b.stationName))
+                val miss = kotlin.math.abs(inScan - inSurvey)
+                if (miss > maxOf(SHAPE_METRES, SHAPE_SHARE * inSurvey)) {
+                    misses.getValue(a) += Miss(b, miss, inScan, inSurvey)
+                    misses.getValue(b) += Miss(a, miss, inScan, inSurvey)
+                }
+            }
+            val most = misses.values.maxOf { it.size }
+            if (most == 0) break
+            val lastTwo = known.map { it.stationName }.distinct().size <= 2
+            // The latest of those in the most mismatches.
+            val doubted = known.last { misses.getValue(it).size == most }
+            val biggest = misses.getValue(doubted).maxBy { it.metres }
+            if (lastTwo && biggest.metres <= maxOf(GROSS_METRES, GROSS_SHARE * biggest.legs)) break
+            if (worst == null || biggest.metres > worst.metres) {
+                worst = LeftOutMark(
+                    doubted.stationName,
+                    biggest.metres,
+                    outOfShape = true,
+                    against = biggest.against.stationName,
+                    apartMetres = biggest.apart,
+                    legsMetres = biggest.legs,
+                )
+            }
+            kept.remove(doubted)
+        }
+        return kept to worst
+    }
 
     /**
      * How far apart, horizontally, the touches must be before their heading is believed.

@@ -25,6 +25,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -37,9 +38,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.hwyl.sexytopo.shared.model.graph.Coord3D
+import org.hwyl.sexytopo.shared.scan.StationChanges
 import org.hwyl.sexytopo.shared.scan.PlacementMode
 import org.hwyl.sexytopo.shared.scan.ScanPlacement
 import org.hwyl.sexytopo.shared.scan.SimulatedWallScan
+import org.hwyl.sexytopo.shared.scan.SurveyBackdrop
 import org.hwyl.sexytopo.shared.scan.SurveyFrame
 import org.hwyl.sexytopo.shared.scan.WallScanApplier
 import org.hwyl.sexytopo.shared.scan.WallScanRecord
@@ -64,6 +67,13 @@ fun WallScanPanel(state: DemoState, modifier: Modifier = Modifier) {
     state.scanRevision
 
     val scanner = rememberWallScanner { scan -> state.acceptScannedWallScan(scan) }
+    DisposableEffect(scanner) {
+        val listener: (List<String>, String?) -> Unit = { names, newest ->
+            scanner.stationsChanged(names, newest, SurveyBackdrop.of(state.liveSurvey))
+        }
+        state.stationListeners += listener
+        onDispose { state.stationListeners -= listener }
+    }
     LaunchedEffect(Unit) { state.recoverUnfinishedScan() }
     val scans = state.wallScans
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -107,15 +117,28 @@ fun WallScanPanel(state: DemoState, modifier: Modifier = Modifier) {
             if (scanner.available) {
                 TextButton(onClick = {
                     if (state.readyToScan()) {
-                        val survey = state.liveSurvey
-                        scanner.scan(
-                            survey.name,
-                            survey.getAllStationsInChronoOrder().map { it.name },
-                            survey.activeStation.name,
-                        )
+                        state.beforeScanning {
+                            val survey = state.liveSurvey
+                            scanner.scan(
+                                survey.name,
+                                survey.getAllStationsInChronoOrder().map { it.name },
+                                survey.activeStation.name,
+                                SurveyBackdrop.of(survey),
+                                state.stickers,
+                                state::stickersChanged,
+                            )
+                        }
                     }
                 }) { Text(Strings.scanWalls, color = SexyTopoColours.onPanel) }
             }
+            TextButton(
+                onClick = { state.showScannerTour() },
+                modifier = Modifier.testTag("wall-scan-tour"),
+            ) { Text(Strings.showScannerTour, color = SexyTopoColours.onPanel) }
+            TextButton(
+                onClick = { state.saveStickerSheet() },
+                modifier = Modifier.testTag("wall-scan-stickers"),
+            ) { Text(Strings.stationStickers, color = SexyTopoColours.onPanel) }
             TextButton(
                 onClick = { state.reviewingScans = false },
                 modifier = Modifier.testTag("wall-scan-close"),
@@ -126,6 +149,41 @@ fun WallScanPanel(state: DemoState, modifier: Modifier = Modifier) {
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // Read so the line follows pairings the scanner makes.
+            @Suppress("UNUSED_EXPRESSION")
+            state.stickerRevision
+            val paired = state.stickers.all.size
+            if (paired > 0) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        Strings.stickersPaired(paired),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { state.clearStickers() },
+                        modifier = Modifier.testTag("wall-scan-free-stickers"),
+                    ) { Text(Strings.clearStickers) }
+                }
+            }
+            // Read so the button follows drawings made and removed.
+            @Suppress("UNUSED_EXPRESSION")
+            state.scanRevision
+            if (state.wallScans.isNotEmpty()) {
+                Text(Strings.rockDrawingExplained, style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { state.drawFromRock() },
+                        modifier = Modifier.testTag("wall-scan-draw-from-rock"),
+                    ) { Text(Strings.drawFromRock) }
+                    if (state.hasRockDrawing()) {
+                        TextButton(
+                            onClick = { state.removeRockDrawing() },
+                            modifier = Modifier.testTag("wall-scan-remove-rock-drawing"),
+                        ) { Text(Strings.removeRockDrawing) }
+                    }
+                }
+            }
             if (!scanner.available) {
                 Text(Strings.noLidarHere, style = MaterialTheme.typography.bodySmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -208,6 +266,9 @@ private fun ScanDetail(
                 Text(
                     when {
                         removed -> "not used"
+                        StationChanges.isSetAside(name) -> Strings.markSetAside
+                        residuals[name] != null && name == result?.leftOut ->
+                            "${centimetres(residuals.getValue(name))} out: disagrees with the survey, left out"
                         residuals[name] != null -> "${centimetres(residuals.getValue(name))} out"
                         else -> ""
                     },
@@ -232,7 +293,7 @@ private fun ScanDetail(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Line ${index + 1} · smooth ${(amount * 100).roundToInt()}%",
+                    "${line.kind.label} ${index + 1} · smooth ${(amount * 100).roundToInt()}%",
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.width(150.dp),
                 )
@@ -275,6 +336,27 @@ private fun ScanDetail(
         }
     }
 
+    // Painted areas, each kept or taken out whole: a patch painted over the wrong floor is easier
+    // to paint again than to edit.
+    val areas = record.scan.areas
+    if (areas.isNotEmpty()) {
+        Heading(Strings.wallScanAreas)
+        for ((index, area) in areas.withIndex()) {
+            val removed = index in record.review.removedAreas
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${area.sediment.label} ${index + 1}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                RemoveToggle(removed, "wall-scan-area-$index") {
+                    toggle(record.review.removedAreas, index)
+                    state.rebuildWallScan(record)
+                }
+            }
+        }
+    }
+
     Heading(Strings.wallScanOutputs)
     val fromRock = result?.fromRockByDefault ?: false
     SwitchRow(Strings.wallScanWalls, record.review.generateWalls ?: fromRock, "wall-scan-walls") {
@@ -292,6 +374,13 @@ private fun ScanDetail(
     SwitchRow(Strings.wallScanSections, record.review.crossSections, "wall-scan-sections") {
         record.review.crossSections = it
         state.rebuildWallScan(record)
+    }
+    // Only for a scan placed by its marks: there is nothing to bend a fitted or hand-placed one to.
+    if (result?.mode == PlacementMode.ANCHORED) {
+        SwitchRow(Strings.wallScanBend, record.review.bendToMarks, "wall-scan-bend") {
+            record.review.bendToMarks = it
+            state.rebuildWallScan(record)
+        }
     }
 
     Text(Strings.wallScanEditAfter, style = MaterialTheme.typography.bodySmall, color = SexyTopoColours.legend)
@@ -448,8 +537,10 @@ private fun NudgeButton(label: String, tag: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RemoveToggle(removed: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick) { Text(if (removed) Strings.wallScanRestore else Strings.wallScanRemove) }
+private fun RemoveToggle(removed: Boolean, tag: String? = null, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = if (tag != null) Modifier.testTag(tag) else Modifier) {
+        Text(if (removed) Strings.wallScanRestore else Strings.wallScanRemove)
+    }
 }
 
 @Composable
@@ -466,11 +557,20 @@ private fun SwitchRow(label: String, checked: Boolean, tag: String, onChange: (B
  * is a scan to take again.
  */
 internal fun trackingSummary(record: WallScanRecord): String? {
+    val said = mutableListOf<String>()
     val poor = record.scan.poorTracking.size
     val total = record.scan.path.size
-    if (poor == 0 || total == 0) return null
-    val percent = (poor * 100f / total).roundToInt()
-    return "Tracking was poor for $percent% of the walk, which is left out when fitting."
+    if (poor > 0 && total > 0) {
+        val percent = (poor * 100f / total).roundToInt()
+        said += "Tracking was poor for $percent% of the walk, which is left out when fitting."
+    }
+    val jumps = record.scan.trackingJumps
+    if (jumps.isNotEmpty()) {
+        val metres = (jumps.sum() * 10).roundToInt() / 10f
+        val times = if (jumps.size == 1) "once" else "${jumps.size} times"
+        said += "Tracking jumped $times, $metres m in all, and was put back as it happened."
+    }
+    return said.takeIf { it.isNotEmpty() }?.joinToString(" ")
 }
 
 private fun toggle(set: MutableSet<Int>, index: Int) {

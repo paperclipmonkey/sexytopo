@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -56,6 +57,7 @@ import org.hwyl.sexytopo.demo.resources.add_splay
 import org.hwyl.sexytopo.demo.resources.elevation
 import org.hwyl.sexytopo.demo.resources.plan
 import org.hwyl.sexytopo.demo.resources.save
+import org.hwyl.sexytopo.demo.resources.scan
 import org.hwyl.sexytopo.demo.resources.table
 import org.hwyl.sexytopo.shared.comms.ShotTrouble
 import org.hwyl.sexytopo.shared.demo.ExampleSurvey
@@ -66,6 +68,7 @@ import org.hwyl.sexytopo.shared.model.graph.Coord2D
 import org.hwyl.sexytopo.shared.model.graph.Projection2D
 import org.hwyl.sexytopo.shared.model.sketch.PhotoDetail
 import org.hwyl.sexytopo.shared.model.survey.Survey
+import org.hwyl.sexytopo.shared.scan.SurveyBackdrop
 import org.hwyl.sexytopo.shared.scan.pointCloudOf
 import org.hwyl.sexytopo.shared.sketch.SketchEditor
 import org.hwyl.sexytopo.shared.sketch.SketchTool
@@ -216,7 +219,7 @@ fun App(
                                 )
                             }
                         } else {
-                            SexyTopoAppBar(state)
+                            SexyTopoAppBar(state, canvas)
                         }
 
                         Notice(state)
@@ -370,7 +373,7 @@ private class PhotoPlacement(private val state: DemoState, private val store: Fi
  * one also made it invisible, since `buttonHighlight` is white and so is the icon.
  */
 @Composable
-private fun SexyTopoAppBar(state: DemoState) {
+private fun SexyTopoAppBar(state: DemoState, canvas: CanvasController) {
     var menuOpen by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(NamingIntent.NONE) }
     var editingTrip by remember { mutableStateOf(false) }
@@ -397,6 +400,33 @@ private fun SexyTopoAppBar(state: DemoState) {
     // is kept with the survey, so Tools -> Wall scans can place it again or take it out later.
     val wallScanner = rememberWallScanner { scan -> state.acceptScannedWallScan(scan) }
 
+    /** The scanner, on the station in the middle of the drawing; from the menu or the app bar. */
+    fun openScanner() {
+        // Before a new scan clears it: a scan the app stopped in the middle of goes into its own
+        // survey first, or this one waits for it.
+        if (!state.readyToScan()) return
+        val start = stationInView(state, canvas)
+        state.beforeScanning {
+            val survey = state.liveSurvey
+            wallScanner.scan(
+                survey.name,
+                survey.getAllStationsInChronoOrder().map { it.name },
+                start ?: survey.activeStation.name,
+                SurveyBackdrop.of(survey),
+                state.stickers,
+                state::stickersChanged,
+            )
+        }
+    }
+    state.tour?.let { showing -> ScannerTourDialog(showing.pages, showing.whatsNew, state::scannerTourDone) }
+    DisposableEffect(wallScanner) {
+        val listener: (List<String>, String?) -> Unit = { names, newest ->
+            wallScanner.stationsChanged(names, newest, SurveyBackdrop.of(state.liveSurvey))
+        }
+        state.stationListeners += listener
+        onDispose { state.stationListeners -= listener }
+    }
+
     // Always against `liveSurvey`, never `state.survey`: the demo cave is read-only.
     if (addingLeg || addingSplay) {
         val splay = addingSplay
@@ -420,7 +450,7 @@ private fun SexyTopoAppBar(state: DemoState) {
                     fromName = added.fromName,
                     legComment = added.legComment,
                 )
-                if (!splay) state.noteStationCreated()
+                if (!splay) state.noteStationCreated() else state.noteReading()
                 state.noteSketchEdited()
                 addingLeg = false
                 addingSplay = false
@@ -689,6 +719,18 @@ private fun SexyTopoAppBar(state: DemoState) {
                 state.projection = Projection2D.EXTENDED_ELEVATION
             },
         )
+        // The scanner beside the two drawings, as a third way of drawing: only where it can run.
+        if (wallScanner.available) {
+            ToolbarButton(
+                painter = painterResource(Res.drawable.scan),
+                description = Strings.scanWalls,
+                modifier = Modifier.widthOfAnAction(),
+                onClick = {
+                    state.mode = SurveyMode.LIVE
+                    openScanner()
+                },
+            )
+        }
 
         Box {
             OverflowGlyph(
@@ -992,16 +1034,7 @@ private fun SexyTopoAppBar(state: DemoState) {
                     HorizontalDivider()
                     MenuAction(Strings.scanWalls) {
                         if (wallScanner.available) {
-                            // Before a new scan clears it: a scan the app stopped in the middle of
-                            // goes into its own survey first, or this one waits for it.
-                            if (state.readyToScan()) {
-                                val survey = state.liveSurvey
-                                wallScanner.scan(
-                                    survey.name,
-                                    survey.getAllStationsInChronoOrder().map { it.name },
-                                    survey.activeStation.name,
-                                )
-                            }
+                            openScanner()
                         } else {
                             // Review says why there is no scanner here, and offers a simulated
                             // scan in its place, which is more use than a notice that fades.
@@ -1292,7 +1325,7 @@ private fun ManualEntryFabs(state: DemoState, modifier: Modifier = Modifier) {
                     fromName = added.fromName,
                     legComment = added.legComment,
                 )
-                if (!splay) state.noteStationCreated()
+                if (!splay) state.noteStationCreated() else state.noteReading()
                 state.noteSketchEdited()
                 addingLeg = false
                 addingSplay = false
@@ -1618,6 +1651,7 @@ private fun FieldBar(state: DemoState) {
                     lrudMode = state.preferences.lrudMode,
                     onStationCreated = { state.noteStationCreated() },
                 )
+                state.noteReading()
                 state.noteSketchEdited()
                 entering = false
             },
@@ -1764,4 +1798,18 @@ private fun DemoCaveBar(state: DemoState) {
         )
         Spacer(Modifier.weight(1f))
     }
+}
+
+/**
+ * The station nearest the middle of the drawing as it is on screen: where the surveyor has
+ * scrolled to, a kilometre into a cave, is where they are about to scan, and is a better start
+ * for the scanner's station picker than the active station, which may be where the last
+ * survey trip ended. Null off the drawing, or before it has been laid out.
+ */
+private fun stationInView(state: DemoState, canvas: CanvasController): String? {
+    if (state.screen != Screen.SKETCH || canvas.viewWidth <= 0f || canvas.viewHeight <= 0f) return null
+    val centre = canvas.viewport.toSurvey(Coord2D(canvas.viewWidth / 2, canvas.viewHeight / 2))
+    return state.projection.project(state.liveSurvey).stationMap.entries.minByOrNull { (_, at) ->
+        (at.x - centre.x) * (at.x - centre.x) + (at.y - centre.y) * (at.y - centre.y)
+    }?.key?.name
 }

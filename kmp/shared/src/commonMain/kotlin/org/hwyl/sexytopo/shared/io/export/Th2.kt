@@ -14,8 +14,13 @@ import org.hwyl.sexytopo.shared.model.survey.Survey
  *
  * [XviExporter] writes the tracing image; this writes the `.th2` that positions it and carries
  * what Therion treats as *data* rather than pixels — stations by name, cross-section anchors,
- * labels, and symbols as Therion points. The passage walls themselves are deliberately not in
- * here: they're traced by the surveyor in xtherion, into Therion's own line objects.
+ * labels, and symbols as Therion points. Walls drawn by hand are deliberately not in here: they're
+ * traced by the surveyor in xtherion, into Therion's own line objects.
+ *
+ * Lines drawn by the wall scanner are the exception, because the surveyor said what each one is
+ * as they drew it: a wall, a boulder's outline, a step. Those go in as Therion lines of that type,
+ * and painted sediment as areas bounded by their outlines, so the scrap arrives already drawn
+ * rather than waiting to be traced.
  *
  * Survey space is y north-positive; Therion's canvas is y down, so every point emitted here is
  * flipped once, in the same place — see the XVI exporter's note.
@@ -51,6 +56,10 @@ object Th2Exporter {
         val stationsInFirstScrap: Boolean = true,
         /** The XVI to show behind the drawing; omitted when there is none. */
         val xviFileName: String? = null,
+        /** An XVI of the floor's contours from wall scans, shown behind it too; omitted when none. */
+        val floorXviFileName: String? = null,
+        /** Whether strokes that carry a Therion line type, the wall scanner's, go in as lines. */
+        val typedLines: Boolean = true,
     ) {
         companion object {
             val DEFAULT = Options()
@@ -71,7 +80,7 @@ object Th2Exporter {
 
         // Only when there is an image to place: a th2 referring to a missing xvi opens in
         // xtherion with a missing-file complaint rather than just having no background.
-        options.xviFileName?.let { sections.add(xviBlock(survey, space, it, outerFrame)) }
+        options.xviFileName?.let { sections.add(xviBlock(survey, space, it, outerFrame, options.floorXviFileName)) }
 
         val sketch = survey.getSketch(projection)
         val baseName = scrapBaseName(survey)
@@ -267,6 +276,7 @@ object Th2Exporter {
 
         if (includeSketchContent && options.symbols) {
             for (stamp in sketch.symbolDetails) {
+                if (isAreaFill(sketch, stamp)) continue
                 val at = stamp.position.scale(scale).flipVertically()
                 val arguments = mutableListOf("-scale " + therionSize(stamp.size))
                 val symbol = Symbol.byTherionName(stamp.symbolName)
@@ -277,6 +287,58 @@ object Th2Exporter {
             }
         }
 
+        if (includeSketchContent && options.typedLines) commands.addAll(typedLines(sketch, scale))
+
+        return commands
+    }
+
+    /**
+     * Whether [stamp] is part of a painted area's fill pattern: a scan's stamp of the area's own
+     * symbol, inside that scan's border of it. Therion fills an area with its own pattern, so the
+     * stamps, there to show the area in the sketch, would draw it twice.
+     */
+    private fun isAreaFill(sketch: Sketch, stamp: org.hwyl.sexytopo.shared.model.sketch.SymbolDetail): Boolean {
+        val scan = stamp.scanId ?: return false
+        return sketch.pathDetails.any { path ->
+            val area = path.areaType ?: return@any false
+            path.scanId == scan &&
+                org.hwyl.sexytopo.shared.scan.Sediment.entries.any { it.therionArea == area && it.fill?.therionName == stamp.symbolName } &&
+                org.hwyl.sexytopo.shared.scan.AreaOutline.contains(path.path, stamp.position)
+        }
+    }
+
+    /**
+     * Every stroke that says what Therion line it is, as that line; and every one that bounds an
+     * area, given an id and followed by the area. Points are the stroke's own, scaled and flipped
+     * as everything else here is. A closed stroke, whose last point is its first, is written once
+     * round with `-close on` rather than repeating the point.
+     */
+    internal fun typedLines(sketch: Sketch, scale: Float): List<String> {
+        val commands = mutableListOf<String>()
+        var areas = 0
+        for (path in sketch.pathDetails) {
+            val type = path.lineType ?: continue
+            if (path.path.size < 2) continue
+            val first = path.path.first()
+            val last = path.path.last()
+            val closed = path.path.size >= 4 && first.x == last.x && first.y == last.y
+            val points = if (closed) path.path.dropLast(1) else path.path
+            val area = path.areaType
+            val id = if (area != null) "scan_area_${++areas}" else null
+            val options =
+                buildList {
+                    if (id != null) add("-id $id")
+                    if (closed) add("-close on")
+                }.joinToString(" ")
+            val lines = mutableListOf("line $type" + if (options.isEmpty()) "" else " $options")
+            for (point in points) {
+                val at = point.scale(scale).flipVertically()
+                lines.add("  ${at.x} ${at.y}")
+            }
+            lines.add("endline")
+            commands.add(lines.joinToString("\n"))
+            if (area != null && id != null) commands.add("area $area\n  $id\nendarea")
+        }
         return commands
     }
 
@@ -326,6 +388,7 @@ object Th2Exporter {
         space: Space<Coord2D>,
         fileName: String,
         outerFrame: Frame,
+        floorFileName: String? = null,
     ): String {
         val lines = mutableListOf<String>()
         lines.add(
@@ -351,6 +414,10 @@ object Th2Exporter {
                 "{}",
             ),
         )
+        // The floor's contours, in the same frame, as a second image: xtherion shows both.
+        floorFileName?.let { floor ->
+            lines.add(xtherion("xth_me_image_insert", "{${at.x} 1 1.0}", "{${-at.y} ${origin.name}}", "\"$floor\"", "0", "{}"))
+        }
         lines.add(xtherion("xth_me_area_zoom_to", "25"))
         return lines.joinToString("\n")
     }

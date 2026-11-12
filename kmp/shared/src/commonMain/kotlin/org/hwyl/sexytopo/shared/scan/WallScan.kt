@@ -39,6 +39,14 @@ class WallScan(
      * scan that came out wrong.
      */
     val poorTracking: Set<Int> = emptySet(),
+    /**
+     * Each jump in ARKit's track that the scanner took out as it went, in metres; see
+     * [JumpGuard]. Already corrected in everything here: kept to say how far the scan was put
+     * back, since a scan that jumped often is one to trust less.
+     */
+    val trackingJumps: List<Float> = emptyList(),
+    /** Patches of floor painted with the pen; see [ScanArea]. */
+    val areas: List<ScanArea> = emptyList(),
 ) {
     /** The track with the samples taken while tracking was poor left out. */
     fun trustedPath(): List<Coord3D> = path.filterIndexed { index, _ -> index !in poorTracking }
@@ -115,7 +123,10 @@ object WallScanApplier {
         var residuals: List<Pair<String, Float>> = emptyList()
         var slide: Float? = null
         val manual = review.placement
-        val anchoring = StationAnchoring.solve(record.effectiveTouches(), frame.stationPositions, PRIOR_HEADING_DEGREES)
+        val robust =
+            StationAnchoring.solveLeavingOutDisagreement(record.effectiveTouches(), frame.stationPositions, PRIOR_HEADING_DEGREES)
+        val anchoring = robust?.first
+        val leftOut = robust?.second
         val anchored = if (manual == null) anchoring else null
         val fromRockByDefault = anchoring == null
         var throughRock: Float? = null
@@ -131,8 +142,9 @@ object WallScanApplier {
         } else if (anchored != null) {
             placement = anchored.placement
             mode = PlacementMode.ANCHORED
-            placed = describe(anchored)
-            residuals = anchored.residuals.map { it.touch.stationName to it.metres }
+            placed = describe(anchored) + (leftOut?.let { describe(it) } ?: "")
+            // Every mark, the one left out included: how far it is out is the point of saying.
+            residuals = residualsFor(record, frame, anchored.placement)
         } else {
             val reusable = previous?.placement?.takeIf { !refit && previous.mode == PlacementMode.FITTED }
             if (reusable != null) {
@@ -159,22 +171,43 @@ object WallScanApplier {
             mode = PlacementMode.FITTED
         }
 
+        // Bent to the marks only when asked, and only when it was placed by them.
+        val drawnBy =
+            if (review.bendToMarks && mode == PlacementMode.ANCHORED) {
+                BentPlacement.of(placement, record.effectiveTouches(), frame.stationPositions, setOfNotNull(leftOut?.stationName))
+            } else {
+                placement
+            }
+        val bent = (drawnBy as? BentPlacement)?.let { " Bent to fit ${it.pinned} marked stations." } ?: ""
+
         val drawWalls = review.generateWalls ?: fromRockByDefault
         val writeLruds = review.addLruds ?: fromRockByDefault
-        val needGrid = drawWalls || writeLruds || review.splayFans || review.crossSections
-        val grid = if (needGrid) PointGrid(scan.points.map { placement.place(it) }) else null
+        val lines = record.effectiveLines().map { (index, line) -> record.lineFor(index) to line }
+        val needGrid = drawWalls || writeLruds || review.splayFans || review.crossSections || lines.any { it.second.snapsToEdge }
+        val grid = if (needGrid) PointGrid(scan.points.map { drawnBy.place(it) }) else null
         val walls = if (drawWalls && grid != null) ScanProfiles.wallsAlongLegs(frame, survey, grid) else emptyList()
         val roofAndFloor =
             if (drawWalls && grid != null) ScanProfiles.roofAndFloorAlongLegs(frame, survey, grid) else emptyList()
 
-        val lines = record.effectiveLines().map { (index, line) -> record.lineFor(index) to line.colour }
         val stamps = record.effectiveStamps()
         val content =
-            ScanSketchWriter.draw(survey, frame, placement, lines, stamps, walls, wallColour, record.id, roofAndFloor)
+            ScanSketchWriter.draw(
+                survey,
+                frame,
+                drawnBy,
+                lines,
+                stamps,
+                walls,
+                wallColour,
+                record.id,
+                roofAndFloor,
+                record.effectiveAreas(),
+                grid,
+            )
 
         val sections =
             if (review.crossSections && grid != null) {
-                addCrossSections(survey, frame, grid, placement, record)
+                addCrossSections(survey, frame, grid, drawnBy, record)
             } else {
                 0
             }
@@ -214,13 +247,29 @@ object WallScanApplier {
         val drew = buildList {
             if (lines.isNotEmpty()) add(plural(lines.size, "pen line"))
             if (stamps.isNotEmpty()) add(plural(stamps.size, "symbol"))
+            record.effectiveAreas().size.takeIf { it > 0 }?.let { add(plural(it, "area")) }
             if (walls.isNotEmpty()) add(plural(walls.size, "wall"))
             if (lruds > 0) add("LRUDs at ${plural(lruds, "station")}")
             if (fans > 0) add("splay fans at ${plural(fans, "station")}")
             if (sections > 0) add(plural(sections, "cross-section"))
         }
-        val message = placed + if (drew.isEmpty()) " Nothing to draw." else " Drew " + drew.joinToString(", ") + "."
-        record.result = ScanResult(mode, placement, message, added, residuals, slide, fromRockByDefault, throughRock)
+        val message =
+            placed + bent +
+                // A mark on the wrong station is not drift: its closure would say so.
+                describeClosures(record.closures().filter { (station, _) -> !(leftOut?.outOfShape == true && station == leftOut.stationName) }) +
+                if (drew.isEmpty()) " Nothing to draw." else " Drew " + drew.joinToString(", ") + "."
+        record.result =
+            ScanResult(
+                mode,
+                placement,
+                message,
+                added,
+                residuals,
+                slide,
+                fromRockByDefault,
+                throughRock,
+                leftOut = if (mode == PlacementMode.ANCHORED) leftOut?.stationName else null,
+            )
         return WallScanReport(mode, placement, content, lruds, message)
     }
 
@@ -355,7 +404,13 @@ object WallScanApplier {
 
     private fun describe(result: AnchorResult): String {
         val stations = result.residuals.map { it.touch.stationName }.distinct().size
-        val heading = if (result.isHeadingFromStations) "" else " Heading from the compass."
+        val heading =
+            if (result.isHeadingFromStations) {
+                ""
+            } else {
+                " Direction from the phone's compass, which can be tens of degrees out: mark a second " +
+                    "station a metre or more away to fix it."
+            }
         val unmatched =
             if (result.unmatched.isEmpty()) {
                 ""
@@ -365,6 +420,33 @@ object WallScanApplier {
         return "Anchored to ${plural(stations, "station")}, worst " +
             "${centimetres(result.worstResidual)} out.$heading$unmatched"
     }
+
+    /**
+     * The walk's closure where a station was marked twice: how well the scan held together,
+     * which nothing else here says, since the placement only knows the marks' average. Past a
+     * quarter of a metre the surveyor is told what it means.
+     */
+    private fun describeClosures(closures: List<Pair<String, Float>>): String =
+        closures.joinToString("") { (station, metres) ->
+            " Marked $station twice: the walk closes to ${centimetres(metres)}." +
+                if (metres > POOR_CLOSURE_METRES) " It drifted; lines between may be out by as much." else ""
+        }
+
+    /** A closure worse than this is said to be one: the dozen laps of a house that closed well were all under 13 cm. */
+    private const val POOR_CLOSURE_METRES = 0.25f
+
+    private fun describe(leftOut: LeftOutMark): String =
+        if (leftOut.outOfShape && leftOut.against == leftOut.stationName) {
+            " A second mark of ${leftOut.stationName} is ${metres(leftOut.apartMetres)} from the first, so it was " +
+                "left out: was it on another station? A sticker paired wrongly can be freed when the scanner asks about it."
+        } else if (leftOut.outOfShape) {
+            " A mark of ${leftOut.stationName} is ${metres(leftOut.apartMetres)} from the mark of ${leftOut.against}, where " +
+                "the legs say ${metres(leftOut.legsMetres)}, so it was left out: check the legs to ${leftOut.stationName}, " +
+                "or whether it was on another station."
+        } else {
+            " Mark ${leftOut.stationName} is ${metres(leftOut.metres)} from where the survey puts station " +
+                "${leftOut.stationName}, so it was left out: check the legs to ${leftOut.stationName}."
+        }
 
     private fun describe(result: FittedResult): String {
         val slide = if (result.slideMetres >= 1f) " Could be ${metres(result.slideMetres)} either way along the passage." else ""

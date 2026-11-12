@@ -13,6 +13,7 @@ import org.hwyl.sexytopo.shared.log.LogType
 import org.hwyl.sexytopo.shared.model.survey.Survey
 import org.hwyl.sexytopo.shared.scan.ScanRecovery
 import org.hwyl.sexytopo.shared.scan.WallScan
+import org.hwyl.sexytopo.shared.scan.StickerPairings
 import org.hwyl.sexytopo.shared.scan.WallScanRecord
 import org.hwyl.sexytopo.shared.scan.WallScanStore
 import org.hwyl.sexytopo.shared.survey.SurveySettings
@@ -120,6 +121,15 @@ class SurveyLibrary(private val store: FileStore = platformFileStore()) {
             WallScanStore.loadAll(store, SURVEYS_ROOT + name, name) { lastWarning = it }
         }.onFailure { lastError = it.message }.getOrDefault(emptyList())
 
+    /** Which station each of survey [name]'s stickers is on: none, for a survey with no file. */
+    fun loadStickers(name: String): StickerPairings =
+        runCatching { WallScanStore.loadStickers(store, SURVEYS_ROOT + name, name) }.getOrDefault(StickerPairings())
+
+    fun saveStickers(name: String, pairings: StickerPairings) {
+        runCatching { WallScanStore.saveStickers(store, SURVEYS_ROOT + name, name, pairings) }
+            .onFailure { lastError = it.message ?: "could not save the sticker pairings" }
+    }
+
     /** Saves a scan, its points as well, which is only needed once: when it is first captured. */
     fun saveScan(surveyName: String, record: WallScanRecord): Boolean =
         runCatching { WallScanStore.save(store, SURVEYS_ROOT + surveyName, surveyName, record) }
@@ -137,6 +147,14 @@ class SurveyLibrary(private val store: FileStore = platformFileStore()) {
      * it is left on disk until [clearUnfinishedScan], once it has been saved with a survey.
      */
     fun unfinishedScan(): WallScan? = runCatching { ScanRecovery.recover(store) }.getOrNull()
+
+    /**
+     * Moves the raw recording the scanner made beside scan [scanId] of survey [surveyName], where
+     * it can be copied off the phone with the scan. Nothing happens if there was none.
+     */
+    fun keepRawRecording(surveyName: String, scanId: String) {
+        runCatching { store.move(ScanRecovery.RAW, SURVEYS_ROOT + surveyName + WallScanStore.rawFileNameFor(surveyName, scanId)) }
+    }
 
     /** Which survey the unfinished scan, if any, was taken in. */
     fun unfinishedScanSurvey(): String? = runCatching { ScanRecovery.surveyOf(store) }.getOrNull()

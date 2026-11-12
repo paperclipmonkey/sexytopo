@@ -16,8 +16,36 @@ import org.hwyl.sexytopo.shared.sketch.colourForSymbol
  */
 class SymbolStamp(val symbol: Symbol, val inScan: Coord3D, val bearingInScan: Float = 0f)
 
-/** A pen sweep and the colour it is drawn in: water lines blue, walls in the surveyor's brush. */
-class PenLine(val stroke: PenStroke, val colour: Colour)
+/** A pen sweep and what it is a line of; see [LineKind]. */
+class PenLine(
+    val stroke: PenStroke,
+    val kind: LineKind,
+    /**
+     * Which drawing the line was drawn for: the scanner draws in plan or in elevation, and a wall
+     * line goes on whichever it was drawn in. Null for a line from before that, which goes where
+     * its kind says, so a floor line saved then still lands on the elevation.
+     */
+    val view: DrawnOn? = null,
+) {
+    /** A line from before kinds: blue was water, anything else a wall. */
+    constructor(stroke: PenStroke, colour: Colour) : this(stroke, LineKind.ofOld(colour))
+
+    val colour: Colour get() = kind.colour
+
+    /** A step or pitch line on the plan, which is put on the rock's edge where there is one. */
+    val snapsToEdge: Boolean
+        get() = (kind == LineKind.STEP || kind == LineKind.PITCH) && goesOn(Projection2D.PLAN) && !goesOn(Projection2D.EXTENDED_ELEVATION)
+
+    fun goesOn(projection: Projection2D): Boolean =
+        view?.let { it.projection == projection }
+            ?: if (projection == Projection2D.PLAN) kind.onPlan else kind.onElevation
+}
+
+/** The two drawings the scanner draws in. */
+enum class DrawnOn(val projection: Projection2D) {
+    PLAN(Projection2D.PLAN),
+    ELEVATION(Projection2D.EXTENDED_ELEVATION),
+}
 
 /**
  * What a scan has put into a survey's sketches, so it can be taken out again.
@@ -47,8 +75,19 @@ class DerivedContent internal constructor(
  */
 object ScanSketchWriter {
 
-    /** How big a stamped symbol is drawn, in metres: the demo survey's size. */
-    const val SYMBOL_SIZE_METRES = 2.5f
+    /**
+     * How big a stamped symbol is drawn, in metres. A symbol stamped by hand is 25 dp across at
+     * whatever zoom the surveyor is drawing at, which at the zoom a passage is drawn at is about
+     * half a metre. This was the demo cave's 2.5 m, sized for a whole cave on one screen, and on
+     * a first real scan of a house every symbol came out bigger than the room it was in.
+     */
+    const val SYMBOL_SIZE_METRES = 0.5f
+
+    /** An area's fill symbols are smaller than a stamp: a pattern rather than a feature. */
+    const val FILL_SIZE_METRES = 0.3f
+
+    /** The Therion line an area is bounded by: there to be the area's edge, not drawn itself. */
+    const val AREA_BORDER = "border -subtype invisible"
 
     /**
      * Replaces whatever [previous] drew with what the scan draws now, and returns what that is.
@@ -72,7 +111,7 @@ object ScanSketchWriter {
             survey,
             frame,
             placement,
-            penLines.map { it.stroke.line() to it.colour },
+            penLines.map { it.stroke.line() to it },
             stamps,
             walls,
             wallColour,
@@ -82,14 +121,15 @@ object ScanSketchWriter {
 
     /**
      * Draws a placed scan: [lines] are already smoothed and in the scan's frame, each with its
-     * colour; [walls] are in survey coordinates. Everything drawn carries [scanId], so it can be
-     * found and taken out again after the survey has been saved and opened.
+     * pen line, which says its kind, its colour and which of the plan and elevation it goes on; [walls] are in
+     * survey coordinates. Everything drawn carries [scanId], so it can be found and taken out
+     * again after the survey has been saved and opened, and every line its Therion type.
      */
     fun draw(
         survey: Survey,
         frame: SurveyFrame,
         placement: ScanPlacement,
-        lines: List<Pair<List<Coord3D>, Colour>>,
+        lines: List<Pair<List<Coord3D>, PenLine>>,
         stamps: List<SymbolStamp>,
         walls: List<List<Coord3D>> = emptyList(),
         wallColour: Colour = Colour.BLACK,
@@ -99,6 +139,12 @@ object ScanSketchWriter {
          * drawn on the plan only: each is what its own view can show of the passage.
          */
         roofAndFloor: List<List<Coord3D>> = emptyList(),
+        areas: List<ScanArea> = emptyList(),
+        /**
+         * The scan's rock, placed: a step or pitch line drawn on the plan is put on the edge in it
+         * that it was swept along, and typed by how far it drops; see LipSnap.
+         */
+        rock: PointGrid? = null,
     ): DerivedContent {
         val plan = mutableListOf<SketchDetail>()
         val elevation = mutableListOf<SketchDetail>()
@@ -108,23 +154,57 @@ object ScanSketchWriter {
             points: List<Coord3D>,
             colour: Colour,
             onto: List<Pair<Projection2D, MutableList<SketchDetail>>> = both,
+            lineType: String? = null,
+            closed: Boolean = false,
         ) {
             for ((projection, added) in onto) {
                 val sketch = survey.getSketch(projection)
                 for (stroke in frame.toStrokes(points, projection)) {
-                    val detail = PathDetail(stroke, colour)
+                    val drawn = if (closed && stroke.size >= 3) stroke + stroke.first() else stroke
+                    val detail = PathDetail(drawn, colour)
                     detail.scanId = scanId
+                    detail.lineType = lineType
                     sketch.pathDetails.add(detail)
                     added.add(detail)
                 }
             }
         }
 
-        for ((line, colour) in lines) {
-            drawLine(line.map { placement.place(it) }, colour)
+        for ((line, pen) in lines) {
+            val onto = both.filter { (projection, _) -> pen.goesOn(projection) }
+            val kind = pen.kind
+            val placed = line.map { placement.place(it) }
+            val snapped =
+                if (rock != null && pen.snapsToEdge) LipSnap.snap(placed, rock) else null
+            if (snapped != null) {
+                drawLine(snapped.line, kind.sketchColour, onto, snapped.therion)
+            } else {
+                drawLine(placed, kind.sketchColour, onto, kind.therion, kind.closed)
+            }
         }
-        for (wall in walls) drawLine(wall, wallColour, both.take(1))
-        for (line in roofAndFloor) drawLine(line, wallColour, both.drop(1))
+        for (wall in walls) drawLine(wall, wallColour, both.take(1), LineKind.WALL.therion)
+        for (line in roofAndFloor) drawLine(line, wallColour, both.drop(1), LineKind.WALL.therion)
+
+        // A painted area: its outlines on the plan, closed, as Therion's border of that area, with
+        // its sediment's symbol stamped across each as a fill pattern. The fill is for the
+        // sketch: Therion draws the area's own pattern, so the export leaves it out.
+        val planSketch = survey.getSketch(Projection2D.PLAN)
+        for (area in areas) {
+            for (outline in AreaOutline.outlines(area.hits.map { frame.toPlan(placement.place(it)) })) {
+                val border = PathDetail(outline + outline.first(), area.sediment.colour)
+                border.scanId = scanId
+                border.lineType = AREA_BORDER
+                border.areaType = area.sediment.therionArea
+                planSketch.pathDetails.add(border)
+                plan.add(border)
+                val fill = area.sediment.fill ?: continue
+                for (at in AreaOutline.fillPoints(outline)) {
+                    val stamp = planSketch.addSymbolDetail(at, fill.therionName, FILL_SIZE_METRES, 0f, area.sediment.colour)
+                    stamp.scanId = scanId
+                    plan.add(stamp)
+                }
+            }
+        }
 
         for (stamp in stamps) {
             val point = placement.place(stamp.inScan)
@@ -170,11 +250,12 @@ object ScanSketchWriter {
         var removed = 0
         for (projection in listOf(Projection2D.PLAN, Projection2D.EXTENDED_ELEVATION)) {
             val sketch = survey.getSketch(projection)
-            val before = sketch.pathDetails.size + sketch.symbolDetails.size + sketch.crossSectionDetails.size
+            val before = sketch.pathDetails.size + sketch.symbolDetails.size + sketch.crossSectionDetails.size + sketch.textDetails.size
             sketch.pathDetails.removeAll { it.scanId == scanId }
             sketch.symbolDetails.removeAll { it.scanId == scanId }
             sketch.crossSectionDetails.removeAll { it.scanId == scanId }
-            removed += before - (sketch.pathDetails.size + sketch.symbolDetails.size + sketch.crossSectionDetails.size)
+            sketch.textDetails.removeAll { it.scanId == scanId }
+            removed += before - (sketch.pathDetails.size + sketch.symbolDetails.size + sketch.crossSectionDetails.size + sketch.textDetails.size)
         }
         return removed
     }
@@ -185,7 +266,8 @@ object ScanSketchWriter {
             val sketch = survey.getSketch(projection)
             sketch.pathDetails.count { it.scanId == scanId } +
                 sketch.symbolDetails.count { it.scanId == scanId } +
-                sketch.crossSectionDetails.count { it.scanId == scanId }
+                sketch.crossSectionDetails.count { it.scanId == scanId } +
+                sketch.textDetails.count { it.scanId == scanId }
         }
 
     private fun removeFrom(survey: Survey, projection: Projection2D, details: List<SketchDetail>) {

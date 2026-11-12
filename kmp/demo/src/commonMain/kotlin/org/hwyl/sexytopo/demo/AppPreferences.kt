@@ -95,6 +95,11 @@ data class AppPreferences(
      * takes it square to the outgoing leg alone.
      */
     val lrudMode: LrudMode = LrudMode.DEFAULT,
+    /**
+     * The scanner tour's version when its pages were last seen: pages added or changed since are
+     * shown before the scanner next opens; see ScannerTour. 0 for never.
+     */
+    val scannerTourSeen: Int = 0,
 ) {
     val angleEntry: AngleEntry
         get() = AngleEntry(azimuthInDms, inclinationInDms)
@@ -205,6 +210,7 @@ object AppPreferencesStore {
             // Only when there is one: an empty value would read back as the empty string and
             // match no profile, which is the same as absent but harder to explain in a file.
             preferences.lastInstrument?.let { appendLine("lastInstrument=$it") }
+            appendLine("scannerTourSeen=${preferences.scannerTourSeen}")
             appendLine("deletePathFragments=${preferences.deletePathFragments}")
             val style = preferences.sketchStyle
             appendLine("sketchLineWidthDp=${style.sketchLineWidthDp}")
@@ -334,6 +340,7 @@ object AppPreferencesStore {
                 values["autoReconnectWindowMinutes"]?.toIntOrNull()?.coerceIn(0, MAX_WINDOW_MINUTES)
                     ?: AutoReconnect.DEFAULT_WINDOW_MINUTES,
             lastInstrument = values["lastInstrument"]?.trim()?.takeIf { it.isNotEmpty() },
+            scannerTourSeen = values["scannerTourSeen"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             deletePathFragments =
                 values["deletePathFragments"]?.toBooleanStrictOrNull()
                     ?: SketchDefaults.DELETE_PATH_FRAGMENTS_DEFAULT,

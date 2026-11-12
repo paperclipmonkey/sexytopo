@@ -1,5 +1,6 @@
 package org.hwyl.sexytopo.shared.io.export
 
+import org.hwyl.sexytopo.shared.scan.RockDrawingWriter
 import org.hwyl.sexytopo.shared.model.common.Frame
 import org.hwyl.sexytopo.shared.model.graph.Coord2D
 import org.hwyl.sexytopo.shared.model.graph.Space
@@ -44,12 +45,17 @@ object XviExporter {
         space: Space<Coord2D>,
         scale: Float,
         gridFrame: Frame,
+        /**
+         * Only the floor contours drawn from wall scans, for an XVI of their own, rather than the
+         * drawing without them. See RockDrawingWriter.FLOOR_ID.
+         */
+        floorContours: Boolean = false,
     ): String {
         val stations = mutableListOf<String>()
         val shots = mutableListOf<String>()
         val sketchLines = mutableListOf<String>()
 
-        add(stations, shots, sketchLines, space, sketch, scale)
+        add(stations, shots, sketchLines, space, sketch, scale, floorContours)
 
         // Each cross-section, placed where it sits on the drawing: both its splay star and
         // anything drawn inside it are scaled by the sketch's cross-section scale and moved into place.
@@ -78,6 +84,7 @@ object XviExporter {
         space: Space<Coord2D>,
         sketch: Sketch,
         scale: Float,
+        floorContours: Boolean = false,
     ) {
         for ((station, coord) in space.stationMap) {
             stations.add(row(number(coord.x * scale), number(-coord.y * scale), station.name))
@@ -93,8 +100,10 @@ object XviExporter {
             )
         }
         for (path in sketch.pathDetails) {
+            if ((path.scanId == RockDrawingWriter.FLOOR_ID) != floorContours) continue
             sketchLines.add(pathRow(path, scale))
         }
+        if (floorContours) return
         for (label in sketch.textDetails) {
             sketchLines.add(textAsPaths(label).joinToString("") { pathRow(it, scale) })
         }

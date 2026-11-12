@@ -52,6 +52,10 @@ actual fun rememberDeviceHeading(enabled: Boolean): State<Float?> {
         UIDevice.currentDevice.beginGeneratingDeviceOrientationNotifications()
         val manager = CLLocationManager()
         manager.delegate = delegate
+        // A degree is finer than the arrow can show. Unfiltered, readings come dozens of times a
+        // second, and each one is a call into Kotlin from inside the Objective-C runtime's weak
+        // reference lock, which is where the app hung (see MainViewController).
+        manager.headingFilter = HEADING_FILTER_DEGREES
         manager.startUpdatingHeading()
 
         onDispose {
@@ -115,3 +119,5 @@ private fun quarterTurnOf(orientation: UIDeviceOrientation): Float? =
         UIDeviceOrientation.UIDeviceOrientationLandscapeRight -> 270f
         else -> null
     }
+
+private const val HEADING_FILTER_DEGREES = 1.0

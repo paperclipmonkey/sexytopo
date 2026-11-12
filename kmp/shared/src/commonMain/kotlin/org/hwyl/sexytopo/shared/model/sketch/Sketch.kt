@@ -45,6 +45,23 @@ abstract class SketchDetail(val colour: Colour) {
 
 class PathDetail(path: List<Coord2D>, colour: Colour) : SketchDetail(colour) {
 
+    /**
+     * Therion's line type for this stroke, such as `wall` or `rock-border`, when it was drawn as
+     * one: a wall scan's pen lines are. Null for ordinary hand drawing, which the Therion export
+     * leaves to the tracing image as it always has. Carried by edits, as [scanId] is.
+     */
+    var lineType: String? = null
+
+    /** Therion's area type, such as `sand`, when this stroke outlines an area; else null. */
+    var areaType: String? = null
+
+    private fun carry(to: PathDetail): PathDetail {
+        to.scanId = scanId
+        to.lineType = lineType
+        to.areaType = areaType
+        return to
+    }
+
     constructor(start: Coord2D, colour: Colour) : this(listOf(start), colour)
 
     private val points: MutableList<Coord2D> = path.toMutableList()
@@ -65,10 +82,10 @@ class PathDetail(path: List<Coord2D>, colour: Colour) : SketchDetail(colour) {
     }
 
     override fun translate(translation: Coord2D): PathDetail =
-        PathDetail(points.map { it + translation }, colour).also { it.scanId = scanId }
+        carry(PathDetail(points.map { it + translation }, colour))
 
     override fun scale(scale: Float): PathDetail =
-        PathDetail(points.map { it.scale(scale) }, colour).also { it.scanId = scanId }
+        carry(PathDetail(points.map { it.scale(scale) }, colour))
 
     /**
      * Erasing splits a path rather than deleting it: the fragments that survive are the runs of
@@ -87,7 +104,7 @@ class PathDetail(path: List<Coord2D>, colour: Colour) : SketchDetail(colour) {
             val distance = getDistanceFromLine(targetPoint, lastPoint, currentPoint)
             if (distance < radius) {
                 if (currentLine.size > 1) {
-                    fragments.add(PathDetail(currentLine, colour).also { it.scanId = scanId })
+                    fragments.add(carry(PathDetail(currentLine, colour)))
                 }
                 currentLine = mutableListOf()
             }
@@ -95,7 +112,7 @@ class PathDetail(path: List<Coord2D>, colour: Colour) : SketchDetail(colour) {
         }
 
         if (currentLine.size > 1) {
-            fragments.add(PathDetail(currentLine, colour).also { it.scanId = scanId })
+            fragments.add(carry(PathDetail(currentLine, colour)))
         }
         return fragments
     }

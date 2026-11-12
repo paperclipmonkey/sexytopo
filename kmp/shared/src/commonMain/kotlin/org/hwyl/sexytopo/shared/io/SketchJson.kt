@@ -72,6 +72,10 @@ object SketchJson {
      */
     const val SCAN_ID_TAG = "scan"
 
+    /** A stroke's Therion line and area types, when it has them; see PathDetail.lineType. */
+    const val LINE_TYPE_TAG = "line-type"
+    const val AREA_TYPE_TAG = "area-type"
+
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val pretty = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
@@ -253,7 +257,7 @@ object SketchJson {
                     text = entry.stringOrNull(TEXT_TAG) ?: return@runCatching false,
                     size = entry.floatOrNull(SIZE_TAG) ?: 0f,
                     colour = colourOf(entry),
-                )
+                ).scanId = entry.stringOrNull(SCAN_ID_TAG)
                 true
             }.getOrDefault(false)
             if (!added) dropped++
@@ -285,6 +289,8 @@ object SketchJson {
                     put(COLOUR_TAG, path.colour.name)
                     put(POINTS_TAG, buildJsonArray { for (p in path.path) add(toJson(p)) })
                     path.scanId?.let { put(SCAN_ID_TAG, it) }
+                    path.lineType?.let { put(LINE_TYPE_TAG, it) }
+                    path.areaType?.let { put(AREA_TYPE_TAG, it) }
                 },
             )
         }
@@ -298,6 +304,7 @@ object SketchJson {
                     put(POSITION_TAG, toJson(label.position))
                     put(TEXT_TAG, label.text)
                     put(SIZE_TAG, label.size)
+                    label.scanId?.let { put(SCAN_ID_TAG, it) }
                 },
             )
         }
@@ -365,6 +372,8 @@ object SketchJson {
         val points = entry[POINTS_TAG]!!.jsonArray.map { toCoord2D(it.jsonObject) }
         val path = PathDetail(simplify(points, simplificationEpsilon(points)), colour)
         path.scanId = entry.stringOrNull(SCAN_ID_TAG)
+        path.lineType = entry.stringOrNull(LINE_TYPE_TAG)
+        path.areaType = entry.stringOrNull(AREA_TYPE_TAG)
         return path
     }
 

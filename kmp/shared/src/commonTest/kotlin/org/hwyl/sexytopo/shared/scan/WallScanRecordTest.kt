@@ -294,11 +294,12 @@ class WallScanRecordTest {
     fun poorTrackingIsSavedWithTheScan() {
         val survey = zigzag()
         val scan = simulate(survey).scan
-        val marked = WallScan(scan.points, scan.path, scan.touches, scan.penLines, scan.stamps, "1", setOf(3, 4, 5))
+        val marked = WallScan(scan.points, scan.path, scan.touches, scan.penLines, scan.stamps, "1", setOf(3, 4, 5), listOf(1.2f, 3.2f))
 
         val back = WallScanStore.read(WallScanStore.write(WallScanRecord("1", marked)), marked.points).scan
 
         assertEquals(setOf(3, 4, 5), back.poorTracking)
+        assertEquals(listOf(1.2f, 3.2f), back.trackingJumps)
         assertEquals(scan.path.size - 3, back.trustedPath().size)
     }
 

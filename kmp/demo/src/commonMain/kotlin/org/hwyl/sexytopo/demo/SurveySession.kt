@@ -475,6 +475,7 @@ class SurveySession(
                         onStationCreated?.invoke()
                     } else {
                         note("reading ${format(leg)}")
+                        onReading?.invoke()
                     }
                     noteTelemetry(packet.detail)
                 }
@@ -659,6 +660,9 @@ class SurveySession(
      * by the app rather than by the session, because whether it buzzes is a preference.
      */
     var onStationCreated: (() -> Unit)? = null
+
+    /** Every reading that did not make a station: a splay, or one of the three of a leg. */
+    var onReading: (() -> Unit)? = null
 
     /**
      * Called after every log line, so the app can write the log out. Saved as it happens rather

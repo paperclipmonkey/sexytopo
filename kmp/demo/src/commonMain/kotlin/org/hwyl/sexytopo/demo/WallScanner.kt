@@ -1,6 +1,8 @@
 package org.hwyl.sexytopo.demo
 
 import androidx.compose.runtime.Composable
+import org.hwyl.sexytopo.shared.scan.StickerPairings
+import org.hwyl.sexytopo.shared.scan.SurveyBackdrop
 import org.hwyl.sexytopo.shared.scan.WallScan
 
 /**
@@ -23,9 +25,25 @@ interface WallScanner {
      * unfinished scan is recovered into that survey and no other. [stations] are the survey's
      * station names, in the order the surveyor will meet them, for the scanner's station picker.
      * [startStation] is the one the surveyor is beside now, which the picker starts on and which
-     * places a scan that touches no stations.
+     * places a scan that touches no stations. [backdrop] is what the survey already has, for the
+     * scanner's map to show once the scan is placed. [stickers] says which station each sticker is
+     * on; the scanner pairs new ones as it sees them, and calls [onStickersChanged] when it has.
      */
-    fun scan(surveyName: String, stations: List<String>, startStation: String?)
+    fun scan(
+        surveyName: String,
+        stations: List<String>,
+        startStation: String?,
+        backdrop: SurveyBackdrop = SurveyBackdrop.EMPTY,
+        stickers: StickerPairings = StickerPairings(),
+        onStickersChanged: () -> Unit = {},
+    )
+
+    /**
+     * The survey's stations have changed while a scan may be open: [newest] was just made, by a
+     * leg shot on the instrument or typed in. An open scan offers it to be marked next, and takes
+     * the stations and centreline of [centreline] for its map.
+     */
+    fun stationsChanged(stations: List<String>, newest: String?, centreline: SurveyBackdrop) = Unit
 }
 
 /**
@@ -43,5 +61,12 @@ internal object NoWallScanner : WallScanner {
 
     override val available = false
 
-    override fun scan(surveyName: String, stations: List<String>, startStation: String?) = Unit
+    override fun scan(
+        surveyName: String,
+        stations: List<String>,
+        startStation: String?,
+        backdrop: SurveyBackdrop,
+        stickers: StickerPairings,
+        onStickersChanged: () -> Unit,
+    ) = Unit
 }

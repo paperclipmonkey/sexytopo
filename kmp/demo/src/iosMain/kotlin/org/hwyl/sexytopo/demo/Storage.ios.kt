@@ -20,6 +20,9 @@ import platform.Foundation.create
 import platform.Foundation.stringWithContentsOfURL
 import platform.Foundation.writeToFile
 import platform.Foundation.writeToURL
+import platform.posix.fclose
+import platform.posix.fopen
+import platform.posix.fwrite
 
 /**
  * A [FileStore] over the app's Documents directory.
@@ -114,6 +117,18 @@ class DocumentsFileStore : FileStore {
         data.writeToFile(pathOf(path), true)
     }
 
+    /** A real append, in C's own append mode: a raw scan recording grows by megabytes. */
+    override fun appendBytes(path: List<String>, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        createDirectory(path.dropLast(1))
+        val file = fopen(pathOf(path), "ab") ?: return
+        try {
+            bytes.usePinned { pinned -> fwrite(pinned.addressOf(0), 1u, bytes.size.toULong(), file) }
+        } finally {
+            fclose(file)
+        }
+    }
+
     override fun createDirectory(path: List<String>) {
         if (path.isEmpty()) return
         fileManager.createDirectoryAtPath(pathOf(path), true, null, null)
@@ -122,6 +137,13 @@ class DocumentsFileStore : FileStore {
     override fun delete(path: List<String>): Boolean {
         if (!exists(path)) return false
         return fileManager.removeItemAtPath(pathOf(path), null)
+    }
+
+    override fun move(from: List<String>, to: List<String>): Boolean {
+        if (!exists(from)) return false
+        createDirectory(to.dropLast(1))
+        if (exists(to)) delete(to)
+        return fileManager.moveItemAtPath(pathOf(from), pathOf(to), null)
     }
 
     private companion object {

@@ -1,5 +1,6 @@
 package org.hwyl.sexytopo.demo
 
+import org.hwyl.sexytopo.shared.scan.RockDrawingWriter
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -322,6 +323,8 @@ internal fun exportText(
                         therion.th2Options(
                             therion.xviReference(survey.name, projection),
                             projection,
+                            therion.floorXviReference(survey.name, projection)
+                                .takeIf { RockDrawingWriter.hasFloorContours(survey.getSketch(projection)) },
                         ),
                 )
 
@@ -381,6 +384,25 @@ private fun therionProject(
                 exportText(survey, ExportFormat.XVI, projection, today, therion = therion),
             ),
         )
+        // The floor's contours from wall scans, an image of their own behind the drawing.
+        if (RockDrawingWriter.hasFloorContours(survey.getSketch(projection))) {
+            add(
+                TherionFile(
+                    ExportFormat.XVI,
+                    projection,
+                    therion.floorXviReference(survey.name, projection),
+                    XviExporter.export(
+                        sketch = survey.getSketch(projection),
+                        space = projection.project(survey),
+                        scale = SvgExporter.SCALE.toFloat(),
+                        gridFrame =
+                            SvgExporter.addBorder(SvgExporter.exportFrame(survey, projection))
+                                .scale(SvgExporter.SCALE.toFloat()),
+                        floorContours = true,
+                    ),
+                ),
+            )
+        }
     }
 }
 

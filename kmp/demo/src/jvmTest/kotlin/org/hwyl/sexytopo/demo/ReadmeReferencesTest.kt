@@ -102,7 +102,7 @@ class ReadmeReferencesTest {
             listOf(
                 "covered by $shared shared tests" to shared,
                 "green in CI: $shared" to shared,
-                "$sharedJvm more against `java.util.zip` on the JVM" to sharedJvm,
+                "$sharedJvm more on the JVM alone" to sharedJvm,
                 "$demo over the UI's own" to demo,
                 "$ios running the iOS half in a simulator" to ios,
                 "$browser browser checks driving the real page" to browser,

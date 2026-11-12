@@ -143,4 +143,32 @@ class StationAnchoringTest {
         // ARKit (2, 1.5, -3): 2 east, 1.5 up, 3 north.
         assertEquals(Coord3D(2f, 3f, 1.5f), corner)
     }
+
+    @Test
+    fun theBottomLeftCornerOfASeventeenProIsAboutItsDiagonalFromTheLens() {
+        val corner = PhoneCorners.bottomLeftInCamera("iPhone18,1")
+
+        // 150 by 71.9 mm, the lens 17 mm in from the top right as the screen is seen, 3 mm of case.
+        assertEquals(0.136f, corner.x, 0.001f)
+        assertEquals(-0.0579f, corner.y, 0.001f)
+    }
+
+    @Test
+    fun theCornerOfAPortraitPhoneHeldUprightIsBelowAndLeftOfTheLens() {
+        // Portrait, screen facing south towards the surveyor, camera looking north. The sensor's
+        // x then points down and its y east, the screen's right: as camera-to-world columns, x is
+        // (0, -1, 0), y is (1, 0, 0), and z, out of the screen, is south, (0, 0, 1).
+        val upright = floatArrayOf(0f, -1f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+
+        val corner = touchPointInScan(upright, PhoneCorners.bottomLeftInCamera("iPhone18,1"))
+
+        // Lower than the lens, and to the west, which is the surveyor's left as they face north.
+        assertTrue(corner.z < -0.1f)
+        assertTrue(corner.x < -0.05f)
+    }
+
+    @Test
+    fun aPhoneNotInTheTableTouchesWithItsLens() {
+        assertEquals(Coord3D.ORIGIN, PhoneCorners.bottomLeftInCamera("iPad14,3"))
+    }
 }
