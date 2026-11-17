@@ -143,6 +143,21 @@ class WallScanRecordTest {
     }
 
     @Test
+    fun aScanWithNoMarksSaysWhatItKeptAndThatItsPlaceIsAGuess() {
+        val survey = zigzag()
+        val simulated = simulate(survey, SimulatedWallScan.Settings(markStations = false))
+        val record = WallScanRecord("7", simulated.scan)
+
+        val report = WallScanApplier.rebuild(survey, record)
+
+        assertEquals(PlacementMode.FITTED, report.mode, report.message)
+        // "Nothing to draw." on its own read as a scan lost; the rock was kept all along.
+        assertFalse("Nothing to draw" in report.message, report.message)
+        assertTrue("boxes of rock and the walk, for Draw passage from rock" in report.message, report.message)
+        assertTrue("With no stations marked, its place is a guess" in report.message, report.message)
+    }
+
+    @Test
     fun aFittedScanAddsLrudsMarkedAsTheScansAndRemovesThemAgain() {
         val survey = zigzag()
         val legsBefore = survey.getAllLegs().size

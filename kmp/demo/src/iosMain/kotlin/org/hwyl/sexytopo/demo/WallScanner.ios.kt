@@ -3119,10 +3119,11 @@ private class WallScanViewController(
         // Written out before the scan is handed over, which is when it is moved beside the scan.
         runCatching { recorder?.flush() }
         // After a leg has been handed over, the last piece may be nothing but the mark it carried
-        // on from: worth no scan of its own.
+        // on from: worth no scan of its own. Rock counts: this once left out the rock, and a
+        // chamber swept past the last station marked was thrown away on Done without a word.
         val nothingNew =
             piecesHandedOver > 0 && piece.touches.size <= carriedMarks && piece.penLines.isEmpty() &&
-                piece.stamps.isEmpty() && piece.areas.isEmpty()
+                piece.stamps.isEmpty() && piece.areas.isEmpty() && piece.points.size < LEFTOVER_ROCK_BOXES
         onClosed()
         dismissViewControllerAnimated(true) {
             if (nothingNew) {
@@ -3363,6 +3364,12 @@ private const val MAP_BREAK_METRES = 2f
 
 /** How often the live outline is worked out again, at most; see refreshOutline. */
 private const val OUTLINE_SECONDS = 4.0
+
+/**
+ * Rock after the last leg handed over that is worth a scan of its own on Done, in 5 cm boxes:
+ * 2,000 is about five square metres of wall, a few seconds of sweeping. Less is a glance back.
+ */
+private const val LEFTOVER_ROCK_BOXES = 2_000
 
 /** A run of the outline slower than this backs it off; see outlineTook. */
 private const val OUTLINE_SLOW_MS = 1_000

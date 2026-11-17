@@ -257,7 +257,8 @@ object WallScanApplier {
             placed + bent +
                 // A mark on the wrong station is not drift: its closure would say so.
                 describeClosures(record.closures().filter { (station, _) -> !(leftOut?.outOfShape == true && station == leftOut.stationName) }) +
-                if (drew.isEmpty()) " Nothing to draw." else " Drew " + drew.joinToString(", ") + "."
+                (if (drew.isEmpty()) " No lines or symbols to draw." else " Drew " + drew.joinToString(", ") + ".") +
+                kept(record.scan) + unmarked(record, mode)
         record.result =
             ScanResult(
                 mode,
@@ -447,6 +448,27 @@ object WallScanApplier {
             " Mark ${leftOut.stationName} is ${metres(leftOut.metres)} from where the survey puts station " +
                 "${leftOut.stationName}, so it was left out: check the legs to ${leftOut.stationName}."
         }
+
+    /**
+     * What the scan keeps besides what it drew: the rock, for Draw passage from rock, and the
+     * walk. Said because "Nothing to draw" on its own read as a scan lost.
+     */
+    private fun kept(scan: WallScan): String =
+        if (scan.points.isEmpty()) {
+            ""
+        } else {
+            " Kept ${thousands(scan.points.size)} boxes of rock and the walk, for Draw passage from rock."
+        }
+
+    /** A scan placed with no station marked: where it went is the fit's guess. */
+    private fun unmarked(record: WallScanRecord, mode: PlacementMode): String =
+        if (mode == PlacementMode.FITTED && record.effectiveTouches().isEmpty()) {
+            " With no stations marked, its place is a guess: check it in Tools, Wall scans."
+        } else {
+            ""
+        }
+
+    private fun thousands(n: Int): String = n.toString().reversed().chunked(3).joinToString(",").reversed()
 
     private fun describe(result: FittedResult): String {
         val slide = if (result.slideMetres >= 1f) " Could be ${metres(result.slideMetres)} either way along the passage." else ""

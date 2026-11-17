@@ -165,6 +165,15 @@ station with *Set Active*, and scan the corridor without marking anything.
 
 ## 4. In the cave: what to look at
 
+**Done keeps everything; Cancel asks first.** A scan with no station marked is still kept, rock
+and walk, and placed by fitting it to the centreline. Its message says so: *Kept 105,000 boxes of
+rock and the walk, for Draw passage from rock*, and that with no stations marked its place is a
+guess to check in *Tools → Wall scans*. It used to say only *Nothing to draw*, which meant no pen
+lines or symbols but read as a scan lost. And rock swept after the last completed leg, with no new
+mark, used to be dropped on Done without a word; now anything over about five square metres of
+wall (2,000 boxes) is kept as a scan of its own. Cancel is the only button that throws a scan
+away, and it asks before it does.
+
 **The map shows the rock as you scan it.** Where the lidar has seen rock, the map fills in grey,
 cell by 20 cm cell, so a passage fills in as you sweep it and a hole shows where you haven't
 looked. The edge of what's been seen is dark where there's wall, and **orange** where the
