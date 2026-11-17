@@ -70,10 +70,11 @@ object ScannerTour {
                 "Scan the walls as you go",
                 "The lidar records the rock all the time the scanner is open. Walk each leg slowly, " +
                     "rock lit and between one and five metres away, and point the phone at the walls at " +
-                    "their widest. You don't draw the walls: the outline is drawn from the rock afterwards. " +
-                    "If the status turns red, stop and hold still on lit rock.",
+                    "their widest. The map fills in grey where rock has been seen, and draws the walls round " +
+                    "you as it goes. Orange is a side of the passage not yet seen: point the phone there " +
+                    "before you move on. If the status turns red, stop and hold still on lit rock.",
                 Picture.WALLS,
-                since = 1,
+                since = 3,
             ),
             Page(
                 "Legs coming in",
@@ -328,13 +329,20 @@ private class Box(val scope: DrawScope) {
     fun walls(t: Float) {
         val phone = 0.5f + 11f * t
         val reach = 4f
+        val seen = minOf(12f, phone + reach)
+        // A stretch of north wall behind a corner, passed without looking: seen only at the end.
+        fun hidden(x: Float) = x in 6.5f..8f && t < 0.97f
+        // The floor seen, filled in grey as the phone goes.
         var x = 0f
-        while (x <= 12f) {
-            if (x <= phone + reach) {
-                for (k in 0..2) {
-                    dot(x, north(x) - k * 0.12f, ROCK, 1.6f)
-                    dot(x, south(x) + k * 0.12f, ROCK, 1.6f)
-                }
+        while (x <= seen) {
+            line(listOf(x to north(x), x to south(x)), ROCK.copy(alpha = 0.18f), 3f)
+            x += 0.1f
+        }
+        x = 0f
+        while (x <= seen) {
+            for (k in 0..2) {
+                if (!hidden(x)) dot(x, north(x) - k * 0.12f, ROCK, 1.6f)
+                dot(x, south(x) + k * 0.12f, ROCK, 1.6f)
             }
             x += 0.15f
         }
@@ -342,9 +350,16 @@ private class Box(val scope: DrawScope) {
         val y = 3f + 0.2f * sin(phone)
         // What the lidar sees from here: both walls, a few metres either way.
         for (side in listOf(north(phone + 1f), south(phone + 1f))) line(listOf(phone to y, phone + 1.5f to side), WALK.copy(alpha = 0.5f), 1f)
+        // The walls, drawn round the phone as it goes; the side not seen orange.
+        val behind = maxOf(0f, phone - 1f)
+        line(along(0f, minOf(behind, 6.5f), ::north), WALL, 2f)
+        if (behind > 8f) line(along(8f, behind, ::north), WALL, 2f)
+        if (behind > 6.5f) {
+            val gap = along(6.5f, minOf(behind, 8f), ::north)
+            if (t < 0.97f) line(gap, PATCHY, 2.5f, floatArrayOf(5f, 4f)) else line(gap, WALL, 2f)
+        }
+        line(along(0f, behind, ::south), WALL, 2f)
         disc(phone, y, WALK, 0.18f)
-        if (t > 0.98f || phone > 11.4f) line(along(0f, 12f, ::north), WALL, 2f)
-        if (t > 0.98f || phone > 11.4f) line(along(0f, 12f, ::south), WALL, 2f)
     }
 
     /** Legs arrive one by one, each with its splays, and the newest station is chosen. */

@@ -165,6 +165,28 @@ station with *Set Active*, and scan the corridor without marking anything.
 
 ## 4. In the cave: what to look at
 
+**The map shows the rock as you scan it.** Where the lidar has seen rock, the map fills in grey,
+cell by 20 cm cell, so a passage fills in as you sweep it and a hole shows where you haven't
+looked. The edge of what's been seen is dark where there's wall, and **orange** where the
+passage was seen to go on but its side wasn't: the floor seen, the wall not. Point the phone at
+the orange before you move on. A cell counts as wall once it holds three layers' worth of rock
+boxes, as a wall standing in it does and floor and roof alone don't. That threshold was checked
+on six Goat Church scans against the drawing from rock: at three layers 85% of the edge the
+drawing called unseen came out orange, and 17% of real wall did too. At two layers twice as much
+unseen edge came out dark, which is the mistake that matters, as it says a side is done when it
+isn't; at four, a quarter of real wall came out orange. The grey and its edges are kept for each
+stretch of tracking, across the legs handed over in it, so one leg's edge isn't drawn through
+the middle of the next.
+
+Every four seconds, with new rock, the scanner also draws the **outline** round you, with the same
+drawing *Draw passage from rock* makes afterwards: walls as black lines, and where the passage
+goes on unseen, orange dashes. It's worked out in the background from the rock held in memory,
+about six metres either side of the phone, so it follows you rather than covering the whole
+scan; behind you the grey and its edge stay. If a run takes over a second the gap before the next
+doubles, up to 32 seconds, and the scanner says so once; quick runs bring it back to four. On a Mac a made-up 40 m passage takes about 150 to
+280 ms; how long it takes on the phone goes in the raw log, as `outline:points:ms`. Both are on
+the plan only: a cell of the plan has no one place on the elevation.
+
 The scanner's status panel is one line until you tap it; tapped, it shows everything. It turns
 **red** the moment the phone is unsure where it is, with a strong buzz, and says why:
 

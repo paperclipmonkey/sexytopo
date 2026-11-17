@@ -105,6 +105,14 @@ class SurfaceTiles(
         }
     }
 
+    /**
+     * The averaged points of the tiles in memory only: the rock round the surveyor, for the live
+     * outline on the scanner's map, without reading back what was sent to the sink.
+     */
+    fun forEachResidentPoint(action: (Coord3D) -> Unit) {
+        for (tile in resident.values) tile.forEachPoint(action)
+    }
+
     private fun tileFor(key: TileKey): SurfaceTile {
         resident[key]?.let { return it }
         val tile = (if (key in stored) sink.load(key) else null) ?: SurfaceTile(key)

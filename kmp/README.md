@@ -8,7 +8,7 @@ yet. It exists to answer one question with running code rather than argument:
 
 So far the answer is **yes for everything except the parts that need a Mac to check**. The survey
 engine, the instrument protocols, the projection maths, the sketch model, the sketch *editor*, the
-Survex and Therion exporters and the native file format are ported and covered by 1300 shared tests,
+Survex and Therion exporters and the native file format are ported and covered by 1306 shared tests,
 each run on the JVM, on Kotlin/Wasm and on Kotlin/Native, and twenty-two more that are JVM-only on
 purpose: sixteen check the hand-written ZIP writer against `java.util.zip`, which is an oracle that
 exists on exactly one of the three targets, and six replay laps of a house walked with the wall scanner on
@@ -4628,8 +4628,8 @@ JVM — just a static file host.
 Written down here rather than left in a commit log, because the useful thing to know on picking
 this up again is which of the remaining items are *blocked* and which are merely *not done*.
 
-**The state of it.** Everything in the evidence table above is on this branch and green in CI: 1300
-shared tests on three targets, 34 more on the JVM alone, 615 over the UI's own
+**The state of it.** Everything in the evidence table above is on this branch and green in CI: 1306
+shared tests on three targets, 36 more on the JVM alone, 615 over the UI's own
 logic, 20 running the iOS half in a simulator,
 135 browser checks driving the real page on a 420-pixel screen and finishing at 375x667, then
 667x375, then 375x375, and 12 more at a desk, on a wheel, a trackpad and a keyboard. The

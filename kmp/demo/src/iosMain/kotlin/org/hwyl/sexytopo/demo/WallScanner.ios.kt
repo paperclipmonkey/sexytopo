@@ -43,6 +43,16 @@ import org.hwyl.sexytopo.shared.scan.StationStickers
 import org.hwyl.sexytopo.shared.scan.StickerCheck
 import org.hwyl.sexytopo.shared.scan.StickerPairings
 import org.hwyl.sexytopo.shared.scan.StationTouch
+import org.hwyl.sexytopo.shared.scan.SeenFootprint
+import platform.Foundation.timeIntervalSince1970
+import platform.Foundation.NSDate
+import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_get_global_queue
+import platform.darwin.DISPATCH_QUEUE_PRIORITY_LOW
+import platform.darwin.dispatch_async
+import org.hwyl.sexytopo.shared.scan.PlacedScan
+import org.hwyl.sexytopo.shared.scan.RockDrawing
+import org.hwyl.sexytopo.shared.scan.RockDrawer
 import org.hwyl.sexytopo.shared.scan.SurfaceTiles
 import org.hwyl.sexytopo.shared.scan.SurveyBackdrop
 import org.hwyl.sexytopo.shared.scan.ScanPlacement
@@ -295,6 +305,36 @@ private class WallScanViewController(
      * same files are what [ScanRecovery] reads back if the app stops before Done.
      */
     private var tiles = SurfaceTiles(WALL_VOXEL_METRES, ScanRecovery.tileSink(surfaceStore()))
+
+    /**
+     * Where rock has been seen in this stretch of tracking, on the plan: drawn on the map as it
+     * fills in; see SeenFootprint. One for each stretch, not each leg: legs handed over in one
+     * stretch share ARKit's frame, and a footprint each drew one leg's edge through the middle of
+     * the next, as orange where rock had since been seen. Tried on the Goat Church scans.
+     */
+    private var footprint = SeenFootprint()
+
+    /** Every stretch's footprint, by its epoch, to draw each placed as its stretch was. */
+    private val footprints = mutableMapOf(0 to footprint)
+
+    /**
+     * The passage's outline round the phone, as Draw passage from rock would draw it, worked out
+     * in the background every few seconds from the rock in memory; see refreshOutline.
+     */
+    private var outline: RockDrawing? = null
+    private var outlineBusy = false
+    private var outlineAt = -1_000.0
+    private var outlineOfVersion = -1
+
+    /**
+     * Goes up whenever tracking starts a new stretch, so an outline worked out in the last one's
+     * frame is dropped.
+     */
+    private var outlineGeneration = 0
+
+    /** The outline's gap between runs: OUTLINE_SECONDS, doubled each time one is slow. */
+    private var outlineEvery = OUTLINE_SECONDS
+    private var outlineSlowSaid = false
     private var samplesSinceCheckpoint = 0
     private val path = mutableListOf<Coord3D>()
     private val poorTracking = mutableSetOf<Int>()
@@ -1330,6 +1370,57 @@ private class WallScanViewController(
     /** Marks that paired a sticker, with the sticker and what it was paired with before, for Undo. */
     private val newPairings = mutableMapOf<StationTouch, Pair<Int, String?>>()
 
+    /**
+     * Works out the outline round the phone again, if there is new rock and the last one is a few
+     * seconds old: RockDrawer on the tiles in memory, about six metres either side, in the scan's
+     * own frame, off the main thread. The legs only matter to the elevation, which the outline
+     * isn't drawn on. 150 ms for forty metres of passage on a Mac, so a fraction of that here, and
+     * more on the phone; how long it took goes in the raw log.
+     */
+    private fun refreshOutline() {
+        if (outlineBusy || lastSeconds - outlineAt < outlineEvery || footprint.version == outlineOfVersion) return
+        val rock = ArrayList<Coord3D>(footprint.size * 8)
+        tiles.forEachResidentPoint { rock.add(it) }
+        if (rock.size < OUTLINE_FEWEST_POINTS || path.size < 2) return
+        val walk = path.toList()
+        val generation = outlineGeneration
+        outlineBusy = true
+        outlineAt = lastSeconds
+        outlineOfVersion = footprint.version
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW.toLong(), 0u)) {
+            val started = NSDate().timeIntervalSince1970
+            val drawn = runCatching { RockDrawer.draw(listOf(PlacedScan(rock, walk)), emptyList()) }.getOrNull()
+            val took = ((NSDate().timeIntervalSince1970 - started) * 1000).roundToInt()
+            dispatch_async(dispatch_get_main_queue()) {
+                outlineBusy = false
+                outlineTook(took)
+                if (generation != outlineGeneration || drawn == null) return@dispatch_async
+                outline = drawn
+                record(RawScanLog.EventKind.TAB, "outline:${rock.size}:${took}ms")
+                drawPreview()
+            }
+        }
+    }
+
+    /**
+     * Backs the outline off when it is slow, so it never costs the phone more than about a
+     * quarter of one core however it turns out underground: a run over OUTLINE_SLOW_MS doubles
+     * the gap before the next, up to OUTLINE_LONGEST_SECONDS, said once; a quick one halves it
+     * back towards OUTLINE_SECONDS.
+     */
+    private fun outlineTook(ms: Int) {
+        if (ms > OUTLINE_SLOW_MS) {
+            outlineEvery = minOf(outlineEvery * 2, OUTLINE_LONGEST_SECONDS)
+            record(RawScanLog.EventKind.TAB, "outline-slow:${ms}ms:every-${outlineEvery.roundToInt()}s")
+            if (!outlineSlowSaid) {
+                outlineSlowSaid = true
+                say("The wall outline is slow on this phone: now every ${outlineEvery.roundToInt()} seconds")
+            }
+        } else if (ms < OUTLINE_SLOW_MS / 2) {
+            outlineEvery = maxOf(outlineEvery / 2, OUTLINE_SECONDS)
+        }
+    }
+
     /** Twice a second: gather rock, note where the phone is, keep memory bounded, say how it is going. */
     private fun sample() {
         UIApplication.sharedApplication.idleTimerDisabled = true
@@ -1338,6 +1429,7 @@ private class WallScanViewController(
             val here = cameraAt(frame)
             path.add(here)
             tiles.moveTo(here.x, here.y, here.z)
+            refreshOutline()
             val reason = frame.camera.trackingStateReason
             val features = frame.rawFeaturePoints?.count?.toInt() ?: 0
             val light = frame.lightEstimate?.ambientIntensity
@@ -1772,7 +1864,7 @@ private class WallScanViewController(
                     if (graded && metres.isFinite() && metres >= WALL_NEAREST_METRES && metres <= WALL_FURTHEST_METRES) {
                         val point = lens.pointAt(column, row, metres)
                         val placed = jumpGuard.correct(point.x, point.y, point.z)
-                        tiles.add(placed.x, placed.y, placed.z)
+                        if (tiles.add(placed.x, placed.y, placed.z)) footprint.add(placed.x, placed.y)
                     }
                     column += WALL_PIXEL_STEP
                 }
@@ -1986,6 +2078,47 @@ private class WallScanViewController(
             labels.add(screen(at) to shown(mark.stationName))
         }
         showLabels(labels, chosen, size)
+
+        // The rock seen, on the plan only: a cell of the plan has no one place on the elevation.
+        fun seen(of: SeenFootprint) {
+            if (onElevation) return
+            val shape = of.shape()
+            val cell = of.cellMetres
+            val up = phoneAt?.z ?: 0f
+            fun runs(runs: List<SeenFootprint.Run>, pen: MapPen) {
+                for (run in runs) {
+                    val west = run.fromX * cell
+                    val east = (run.toX + 1) * cell
+                    val south = run.y * cell
+                    val north = south + cell
+                    val corners =
+                        listOf(
+                            planOf(Coord3D(west, south, up)),
+                            planOf(Coord3D(east, south, up)),
+                            planOf(Coord3D(east, north, up)),
+                            planOf(Coord3D(west, north, up)),
+                        )
+                    // A long run can cross the map with every corner off it: its box is what counts.
+                    val onScreen = corners.map { p -> screen(p).useContents { x to y } }
+                    if (onScreen.maxOf { it.first } < 0 || onScreen.minOf { it.first } > size ||
+                        onScreen.maxOf { it.second } < 0 || onScreen.minOf { it.second } > size
+                    ) {
+                        continue
+                    }
+                    line(pen, corners, close = true)
+                }
+            }
+            runs(shape.seen, MapPen.SEEN)
+            runs(shape.walls, MapPen.SEEN_WALL)
+            runs(shape.open, MapPen.SEEN_OPEN)
+        }
+        for ((of, seenThere) in footprints) inEpoch(of) { seen(seenThere) }
+        // The outline round the phone: walls solid, where the passage goes on unseen dashed.
+        outline?.takeIf { !onElevation }?.let { drawn ->
+            for (wall in drawn.walls) for (run in runsOf(wall)) line(MapPen.OUTLINE, run)
+            for (boulder in drawn.boulders) for (run in runsOf(boulder + boulder.take(1))) line(MapPen.OUTLINE, run)
+            for (gap in drawn.unseen) for (run in runsOf(gap)) line(MapPen.OUTLINE_UNSEEN, run)
+        }
 
         for (leg in earlierLegs) {
             inEpoch(leg.epoch) {
@@ -2521,6 +2654,7 @@ private class WallScanViewController(
         trustedFrom = 0
         slips.clear()
         epoch++
+        newStretch()
         placement = null
         pieceFrom = null
         recheckWanted = true
@@ -2551,6 +2685,7 @@ private class WallScanViewController(
         trustedFrom = 0
         slips.clear()
         epoch++
+        newStretch()
         placement = null
         pieceFrom = null
         jumpGuard = JumpGuard()
@@ -2570,6 +2705,15 @@ private class WallScanViewController(
         notify(UINotificationFeedbackType.UINotificationFeedbackTypeError)
         say(TRACKING_RESTARTED)
         drawPreview()
+    }
+
+    /** A new stretch of tracking: a footprint of its own, and the last stretch's outline dropped. */
+    private fun newStretch() {
+        footprint = SeenFootprint()
+        footprints[epoch] = footprint
+        outline = null
+        outlineOfVersion = -1
+        outlineGeneration++
     }
 
     /** Starts this piece again empty, without handing over what it had: it is not to be trusted. */
@@ -3089,6 +3233,17 @@ private data class MapPen(
             MapPen(if (faded) 0 else 4, colour.baseValue, if (faded) FADED else 0.8, 1.0, fill = true,
                 fillAlpha = if (faded) 0.12 else 0.25)
 
+        /** Rock seen, filled in under everything; and the edge of what has been, darker. */
+        val SEEN = MapPen(-3, 0x606060, 0.0, 0.0, fill = true, fillAlpha = 0.22)
+        val SEEN_WALL = MapPen(-2, 0x303030, 0.0, 0.0, fill = true, fillAlpha = 0.55)
+
+        /** The edge of what has been seen with no wall at it: the side not yet looked at. */
+        val SEEN_OPEN = MapPen(-2, 0xFF8C00, 0.0, 0.0, fill = true, fillAlpha = 0.7)
+
+        /** The live outline: what Draw passage from rock would draw round the phone. */
+        val OUTLINE = MapPen(-1, 0x000000, 0.9, 1.6)
+        val OUTLINE_UNSEEN = MapPen(-1, 0xFF8C00, 1.0, 1.6, dashed = true)
+
         val SYMBOL_FADED = MapPen(1, 0x8B4513, FADED, 1.0, fill = true, fillAlpha = FADED)
         val CENTRELINE = MapPen(2, 0xE00000, 0.9, 1.4)
         val SPLAY = MapPen(1, 0xE00000, 0.35, 0.8)
@@ -3205,6 +3360,18 @@ private const val MAP_LABEL_SPACING_Y = 14.0
 private const val PEN_SAMPLES_PER_MAP = 3
 private const val MAP_EDGE_INSET = 8.0
 private const val MAP_BREAK_METRES = 2f
+
+/** How often the live outline is worked out again, at most; see refreshOutline. */
+private const val OUTLINE_SECONDS = 4.0
+
+/** A run of the outline slower than this backs it off; see outlineTook. */
+private const val OUTLINE_SLOW_MS = 1_000
+
+/** The longest gap the outline backs off to: still a fresh outline every leg or so. */
+private const val OUTLINE_LONGEST_SECONDS = 32.0
+
+/** Too little rock to outline: a phone pointed at one patch of wall. */
+private const val OUTLINE_FEWEST_POINTS = 2_000
 private const val MAP_SWITCH_WIDTH = 74.0
 private const val MAP_SWITCH_HEIGHT = 24.0
 private const val MAP_SWITCH_INSET = 4.0
